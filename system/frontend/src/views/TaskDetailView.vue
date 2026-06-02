@@ -136,6 +136,10 @@ function imageRunMeta(generation, imageIndex) {
   return parts.join(' · ')
 }
 
+function generatedPreviewSource(image) {
+  return assetUrl(image.thumbnail_url || image.preview_url)
+}
+
 async function loadTask(silent = false) {
   if (!silent) isLoading.value = true
   try {
@@ -193,7 +197,7 @@ async function updateVisibility(value) {
 function openPreview(generation, image) {
   previewImage.value = {
     title: generation.product_original_name,
-    previewUrl: assetUrl(image.preview_url),
+    previewUrl: generatedPreviewSource(image),
     downloadUrl: assetUrl(image.download_url),
     filename: image.filename,
   }
@@ -400,7 +404,7 @@ onBeforeUnmount(() => {
                 :class="{ selected: selectedImageIds.includes(image.id) }"
                 @click="openPreview(item, image)"
               >
-                <img :src="assetUrl(image.preview_url)" :alt="image.filename" />
+                <img :src="generatedPreviewSource(image)" :alt="image.filename" />
                 <label class="image-select" @click.stop>
                   <input
                     type="checkbox"
