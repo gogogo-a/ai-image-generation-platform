@@ -189,29 +189,74 @@ pip_install() {
     --trusted-host "$PIP_TRUSTED_HOST"
 }
 
-check_port() {
-  local pid selected_port candidate
-  selected_port=""
-  for candidate in $(seq "$PORT" 10000); do
-    if command -v lsof >/dev/null 2>&1; then
-      pid="$(lsof -tiTCP:"$candidate" -sTCP:LISTEN || true)"
-    elif command -v ss >/dev/null 2>&1; then
-      pid="$(ss -ltnp 2>/dev/null | awk -v p=":$candidate" '$4 ~ p"$" {print $0; exit}')"
-    else
-      pid=""
+port_pids() {
+  local port="$1"
+  if command -v lsof >/dev/null 2>&1; then
+    lsof -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null || true
+    return
+  fi
+  if command -v fuser >/dev/null 2>&1; then
+    fuser -n tcp "$port" 2>/dev/null | tr ' ' '\n' | awk 'NF'
+    return
+  fi
+  if command -v ss >/dev/null 2>&1; then
+    ss -ltnp 2>/dev/null | awk -v p=":$port" '
+      $4 ~ p"$" {
+        line = $0
+        while (match(line, /pid=[0-9]+/)) {
+          print substr(line, RSTART + 4, RLENGTH - 4)
+          line = substr(line, RSTART + RLENGTH)
+        }
+      }
+    '
+  fi
+}
+
+wait_port_free() {
+  local port="$1" i
+  for i in $(seq 1 20); do
+    if [ -z "$(port_pids "$port" | sort -u)" ]; then
+      return 0
     fi
-    if [ -z "$pid" ]; then
-      selected_port="$candidate"
-      break
+    sleep 0.2
+  done
+  return 1
+}
+
+release_port() {
+  local port="$1" pids pid
+  pids="$(port_pids "$port" | sort -u || true)"
+  if [ -z "$pids" ]; then
+    return
+  fi
+
+  print_step "停止占用端口 $port 的服务。"
+  for pid in $pids; do
+    if [ "$pid" != "$$" ] && kill -0 "$pid" >/dev/null 2>&1; then
+      kill "$pid" >/dev/null 2>&1 || true
     fi
-    print_step "端口 $candidate 已被占用。"
   done
 
-  if [ -z "$selected_port" ]; then
-    printf '9000 到 10000 端口都不可用，请先关闭占用进程后重试。\n'
+  if wait_port_free "$port"; then
+    return
+  fi
+
+  for pid in $pids; do
+    if [ "$pid" != "$$" ] && kill -0 "$pid" >/dev/null 2>&1; then
+      kill -9 "$pid" >/dev/null 2>&1 || true
+    fi
+  done
+  wait_port_free "$port" || {
+    printf '端口 %s 仍被占用，请先关闭占用进程后重试。\n' "$port"
+    exit 1
+  }
+}
+
+check_port() {
+  if [ -n "$(port_pids "$PORT" | sort -u)" ]; then
+    printf '端口 %s 仍被占用，请先关闭占用进程后重试。\n' "$PORT"
     exit 1
   fi
-  PORT="$selected_port"
 }
 
 is_running() {
@@ -257,12 +302,11 @@ prepare() {
 
 start_server() {
   if is_running; then
-    printf '服务已经在运行：PID %s\n' "$(cat "$PID_FILE")"
-    printf '访问地址：http://%s:%s\n' "$HOST" "$PORT"
-    return
+    stop_server
   fi
 
   prepare
+  release_port "$PORT"
   check_port
 
   print_step "启动服务。"
