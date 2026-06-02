@@ -5,6 +5,10 @@ import { api } from '../api/client'
 import ImageUploader from '../components/ImageUploader.vue'
 
 const showToast = inject('showToast')
+const CHANNEL_KEY = 'selected_batch_image_api_channel'
+const LEGACY_CHANNEL_KEY = 'selected_api_channel'
+const LEGACY_MODEL_PREFIX = 'selected_image_model_'
+
 const images = ref([])
 const apiChannels = ref([])
 const selectedChannelId = ref('')
@@ -19,6 +23,7 @@ const qualityOptions = ref([])
 const aspectRatioOptions = ref([])
 const resolutionOptions = ref([])
 const loading = ref(false)
+const configLoaded = ref(false)
 
 const selectedChannel = computed(() => (
   apiChannels.value.find((item) => String(item.id) === selectedChannelId.value) || null
@@ -31,16 +36,42 @@ const imageModelOptions = computed(() => {
 })
 const canSubmit = computed(() => images.value.length > 0 && selectedChannelId.value && selectedModel.value)
 
+function modelKey(channelId) {
+  return `selected_batch_image_model_${channelId}`
+}
+
+function savedModel(channelId) {
+  return localStorage.getItem(modelKey(channelId)) || localStorage.getItem(`${LEGACY_MODEL_PREFIX}${channelId}`) || ''
+}
+
+function chooseChannel(activeId) {
+  const available = new Set(apiChannels.value.map((item) => String(item.id)))
+  return [
+    localStorage.getItem(CHANNEL_KEY),
+    localStorage.getItem(LEGACY_CHANNEL_KEY),
+    activeId,
+    apiChannels.value[0]?.id,
+  ]
+    .map((value) => String(value || ''))
+    .find((value) => value && available.has(value)) || ''
+}
+
 function syncSelectedModel() {
   if (!selectedChannel.value) {
     selectedModel.value = ''
     return
   }
-  const saved = localStorage.getItem(`selected_image_model_${selectedChannelId.value}`) || ''
-  const preferred = saved || selectedChannel.value.model || ''
+  const preferred = savedModel(selectedChannelId.value) || selectedChannel.value.model || ''
   selectedModel.value = imageModelOptions.value.includes(preferred)
     ? preferred
     : imageModelOptions.value[0] || ''
+}
+
+function persistSelection() {
+  if (selectedChannelId.value) localStorage.setItem(CHANNEL_KEY, selectedChannelId.value)
+  if (selectedChannelId.value && selectedModel.value) {
+    localStorage.setItem(modelKey(selectedChannelId.value), selectedModel.value)
+  }
 }
 
 async function loadConfig() {
@@ -50,11 +81,9 @@ async function loadConfig() {
     qualityOptions.value = config.quality_options || []
     aspectRatioOptions.value = config.aspect_ratio_options || []
     resolutionOptions.value = config.resolution_options || []
-    const savedChannel = localStorage.getItem('selected_api_channel')
-    selectedChannelId.value = apiChannels.value.some((item) => String(item.id) === savedChannel)
-      ? savedChannel
-      : String(config.active_channel?.id || apiChannels.value[0]?.id || '')
+    selectedChannelId.value = chooseChannel(config.active_channel?.id)
     syncSelectedModel()
+    configLoaded.value = true
   } catch (error) {
     showToast(error.message, 'error')
   }
@@ -76,8 +105,7 @@ async function submit() {
   form.append('resolution', resolution.value)
   form.append('channel_id', selectedChannelId.value)
   form.append('model', selectedModel.value)
-  localStorage.setItem('selected_api_channel', selectedChannelId.value)
-  localStorage.setItem(`selected_image_model_${selectedChannelId.value}`, selectedModel.value)
+  persistSelection()
   loading.value = true
   try {
     await api.createBatchImage(form)
@@ -90,7 +118,14 @@ async function submit() {
   }
 }
 
-watch(selectedChannelId, syncSelectedModel)
+watch(selectedChannelId, () => {
+  syncSelectedModel()
+  if (configLoaded.value) persistSelection()
+})
+
+watch(selectedModel, () => {
+  if (configLoaded.value) persistSelection()
+})
 
 onMounted(loadConfig)
 </script>

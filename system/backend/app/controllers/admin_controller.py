@@ -12,6 +12,11 @@ from ..services.auth_service import create_invite, invite_response
 
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
+REPORT_TASK_TYPES = {"", "image", "batch_image"}
+
+
+def _rounded_seconds(value) -> int | None:
+    return None if value is None else int(float(value) + 0.5)
 
 
 @router.get("/users")
@@ -104,6 +109,8 @@ def reports(
     user: dict = Depends(current_user),
 ):
     require_admin(user)
+    if task_type not in REPORT_TASK_TYPES:
+        raise HTTPException(status_code=400, detail="请选择有效任务类型。")
     since = (datetime.now(timezone.utc) - timedelta(days=days - 1)).date().isoformat()
     filters = ["date(t.created_at) >= date(?)"]
     params: list = [since]
@@ -113,7 +120,15 @@ def reports(
     if task_type:
         filters.append("t.task_type = ?")
         params.append(task_type)
+    else:
+        filters.append("t.task_type IN ('image', 'batch_image')")
     where = " AND ".join(filters)
+    duration_where = (
+        f"{where} AND ri.status IN ('completed', 'failed') "
+        "AND ri.started_at IS NOT NULL "
+        "AND ri.completed_at IS NOT NULL "
+        "AND julianday(ri.completed_at) >= julianday(ri.started_at)"
+    )
     with connect() as conn:
         summary = conn.execute(
             f"""
@@ -124,6 +139,16 @@ def reports(
                    SUM(completed_images) AS completed_images
             FROM tasks t
             WHERE {where}
+            """,
+            params,
+        ).fetchone()
+        duration_summary = conn.execute(
+            f"""
+            SELECT COUNT(ri.id) AS item_count,
+                   AVG((julianday(ri.completed_at) - julianday(ri.started_at)) * 86400.0) AS avg_seconds
+            FROM task_run_items ri
+            JOIN tasks t ON t.id = ri.task_id
+            WHERE {duration_where}
             """,
             params,
         ).fetchone()
@@ -170,6 +195,21 @@ def reports(
             """,
             params,
         ).fetchall()
+        duration_user_rows = conn.execute(
+            f"""
+            SELECT t.user_id AS user_id,
+                   COALESCE(u.username, '未归属') AS username,
+                   COUNT(ri.id) AS item_count,
+                   AVG((julianday(ri.completed_at) - julianday(ri.started_at)) * 86400.0) AS avg_seconds
+            FROM task_run_items ri
+            JOIN tasks t ON t.id = ri.task_id
+            LEFT JOIN users u ON u.id = t.user_id
+            WHERE {duration_where}
+            GROUP BY t.user_id
+            ORDER BY avg_seconds ASC, item_count DESC
+            """,
+            params,
+        ).fetchall()
     return {
         "summary": {
             "total": summary["total"] or 0,
@@ -177,9 +217,20 @@ def reports(
             "failed": summary["failed"] or 0,
             "total_images": summary["total_images"] or 0,
             "completed_images": summary["completed_images"] or 0,
+            "avg_image_seconds": _rounded_seconds(duration_summary["avg_seconds"]),
+            "duration_item_count": duration_summary["item_count"] or 0,
         },
         "trend": [dict(row) for row in trend],
         "task_types": [dict(row) for row in type_rows],
         "user_rank": [dict(row) for row in user_rows],
         "api_usage": [dict(row) for row in api_rows],
+        "duration_by_user": [
+            {
+                "user_id": row["user_id"],
+                "username": row["username"],
+                "avg_image_seconds": _rounded_seconds(row["avg_seconds"]),
+                "item_count": row["item_count"] or 0,
+            }
+            for row in duration_user_rows
+        ],
     }

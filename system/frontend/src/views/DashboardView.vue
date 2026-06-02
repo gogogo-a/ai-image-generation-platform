@@ -7,6 +7,7 @@ const showToast = inject('showToast')
 const days = ref(30)
 const users = ref([])
 const selectedUser = ref('')
+const selectedTaskType = ref('')
 const data = ref(null)
 const trendRef = ref(null)
 const typeRef = ref(null)
@@ -17,6 +18,23 @@ let charts = []
 function disposeCharts() {
   charts.forEach((chart) => chart.dispose())
   charts = []
+}
+
+function formatDuration(seconds) {
+  if (seconds === null || seconds === undefined) return '暂无数据'
+  const value = Math.max(0, Math.round(Number(seconds) || 0))
+  if (value < 60) return `${value} 秒`
+  const minutes = Math.floor(value / 60)
+  const rest = value % 60
+  return rest ? `${minutes} 分 ${rest} 秒` : `${minutes} 分`
+}
+
+function taskTypeLabel(value) {
+  const labels = {
+    image: '图片生成',
+    batch_image: '批量生图',
+  }
+  return labels[value] || value || '全部生图'
 }
 
 function draw() {
@@ -32,7 +50,7 @@ function draw() {
   const typeChart = echarts.init(typeRef.value)
   typeChart.setOption({
     tooltip: { trigger: 'item' },
-    series: [{ type: 'pie', radius: ['45%', '70%'], data: data.value.task_types.map((item) => ({ name: item.task_type, value: item.total })) }],
+    series: [{ type: 'pie', radius: ['45%', '70%'], data: data.value.task_types.map((item) => ({ name: taskTypeLabel(item.task_type), value: item.total })) }],
   })
   const userChart = echarts.init(userRef.value)
   userChart.setOption({
@@ -54,7 +72,7 @@ function draw() {
 async function load() {
   try {
     const [report, userData] = await Promise.all([
-      api.getReports({ days: days.value, user_id: selectedUser.value }),
+      api.getReports({ days: days.value, user_id: selectedUser.value, task_type: selectedTaskType.value }),
       api.listUsers({ page: 1, page_size: 100 }),
     ])
     data.value = report
@@ -66,7 +84,7 @@ async function load() {
   }
 }
 
-watch([days, selectedUser], load)
+watch([days, selectedUser, selectedTaskType], load)
 onMounted(load)
 onBeforeUnmount(disposeCharts)
 </script>
@@ -93,6 +111,14 @@ onBeforeUnmount(disposeCharts)
             <option v-for="item in users" :key="item.id" :value="item.id">{{ item.username }}</option>
           </select>
         </label>
+        <label class="select-field compact-select">
+          <span>任务类型</span>
+          <select v-model="selectedTaskType">
+            <option value="">全部生图</option>
+            <option value="image">图片生成</option>
+            <option value="batch_image">批量生图</option>
+          </select>
+        </label>
       </div>
     </header>
 
@@ -101,6 +127,8 @@ onBeforeUnmount(disposeCharts)
       <article class="metric-card"><span>已完成</span><strong>{{ data.summary.completed }}</strong></article>
       <article class="metric-card"><span>未完成</span><strong>{{ data.summary.failed }}</strong></article>
       <article class="metric-card"><span>生成图片</span><strong>{{ data.summary.completed_images }}</strong></article>
+      <article class="metric-card"><span>单图平均用时</span><strong>{{ formatDuration(data.summary.avg_image_seconds) }}</strong></article>
+      <article class="metric-card"><span>统计样本数</span><strong>{{ data.summary.duration_item_count }}</strong></article>
     </section>
 
     <section class="report-grid">
@@ -108,6 +136,22 @@ onBeforeUnmount(disposeCharts)
       <article class="report-card"><h2>类型占比</h2><div ref="typeRef" class="chart-box"></div></article>
       <article class="report-card"><h2>用户排行</h2><div ref="userRef" class="chart-box"></div></article>
       <article class="report-card"><h2>API 使用</h2><div ref="apiRef" class="chart-box"></div></article>
+      <article class="report-card duration-card">
+        <h2>账号平均用时</h2>
+        <div v-if="data?.duration_by_user?.length" class="duration-table">
+          <div class="duration-row duration-head">
+            <span>账号</span>
+            <span>平均用时</span>
+            <span>统计数量</span>
+          </div>
+          <div v-for="item in data.duration_by_user" :key="item.user_id || item.username" class="duration-row">
+            <span>{{ item.username }}</span>
+            <strong>{{ formatDuration(item.avg_image_seconds) }}</strong>
+            <span>{{ item.item_count }}</span>
+          </div>
+        </div>
+        <div v-else class="report-empty">暂无数据</div>
+      </article>
     </section>
   </div>
 </template>

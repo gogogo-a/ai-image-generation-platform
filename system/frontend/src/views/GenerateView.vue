@@ -5,6 +5,9 @@ import { api } from '../api/client'
 import ImageUploader from '../components/ImageUploader.vue'
 
 const showToast = inject('showToast')
+const CHANNEL_KEY = 'selected_generate_api_channel'
+const LEGACY_CHANNEL_KEY = 'selected_api_channel'
+const LEGACY_MODEL_PREFIX = 'selected_image_model_'
 
 const productImages = ref([])
 const templates = ref([])
@@ -24,6 +27,7 @@ const qualityOptions = ref([
   { value: 'high', label: '高清' },
 ])
 const isLoading = ref(false)
+const configLoaded = ref(false)
 const activeChannel = ref(null)
 const aspectRatioOptions = ref([])
 const resolutionOptions = ref([])
@@ -39,16 +43,42 @@ const imageModelOptions = computed(() => {
 })
 const canGenerate = computed(() => productImages.value.length > 0 && selectedChannelId.value && selectedModel.value)
 
+function modelKey(channelId) {
+  return `selected_generate_image_model_${channelId}`
+}
+
+function savedModel(channelId) {
+  return localStorage.getItem(modelKey(channelId)) || localStorage.getItem(`${LEGACY_MODEL_PREFIX}${channelId}`) || ''
+}
+
+function chooseChannel(activeId) {
+  const available = new Set(apiChannels.value.map((item) => String(item.id)))
+  return [
+    localStorage.getItem(CHANNEL_KEY),
+    localStorage.getItem(LEGACY_CHANNEL_KEY),
+    activeId,
+    apiChannels.value[0]?.id,
+  ]
+    .map((value) => String(value || ''))
+    .find((value) => value && available.has(value)) || ''
+}
+
 function syncSelectedModel() {
   if (!selectedChannel.value) {
     selectedModel.value = ''
     return
   }
-  const saved = localStorage.getItem(`selected_image_model_${selectedChannelId.value}`) || ''
-  const preferred = saved || selectedChannel.value.model || ''
+  const preferred = savedModel(selectedChannelId.value) || selectedChannel.value.model || ''
   selectedModel.value = imageModelOptions.value.includes(preferred)
     ? preferred
     : imageModelOptions.value[0] || ''
+}
+
+function persistSelection() {
+  if (selectedChannelId.value) localStorage.setItem(CHANNEL_KEY, selectedChannelId.value)
+  if (selectedChannelId.value && selectedModel.value) {
+    localStorage.setItem(modelKey(selectedChannelId.value), selectedModel.value)
+  }
 }
 
 async function loadConfig() {
@@ -60,11 +90,9 @@ async function loadConfig() {
     resolutionOptions.value = data.resolution_options || []
     activeChannel.value = data.active_channel
     apiChannels.value = channelData.items || []
-    const savedChannel = localStorage.getItem('selected_api_channel')
-    selectedChannelId.value = apiChannels.value.some((item) => String(item.id) === savedChannel)
-      ? savedChannel
-      : String(data.active_channel?.id || apiChannels.value[0]?.id || '')
+    selectedChannelId.value = chooseChannel(data.active_channel?.id)
     syncSelectedModel()
+    configLoaded.value = true
   } catch (error) {
     showToast(error.message, 'error')
   }
@@ -93,8 +121,7 @@ async function startGenerate() {
   formData.append('custom_prompt', customPrompt.value.trim())
   formData.append('channel_id', selectedChannelId.value)
   formData.append('model', selectedModel.value)
-  localStorage.setItem('selected_api_channel', selectedChannelId.value)
-  localStorage.setItem(`selected_image_model_${selectedChannelId.value}`, selectedModel.value)
+  persistSelection()
 
   isLoading.value = true
   try {
@@ -108,7 +135,14 @@ async function startGenerate() {
   }
 }
 
-watch(selectedChannelId, syncSelectedModel)
+watch(selectedChannelId, () => {
+  syncSelectedModel()
+  if (configLoaded.value) persistSelection()
+})
+
+watch(selectedModel, () => {
+  if (configLoaded.value) persistSelection()
+})
 
 onMounted(loadConfig)
 </script>

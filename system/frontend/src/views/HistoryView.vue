@@ -3,7 +3,7 @@ import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Eye, RefreshCw, RotateCcw, Square } from 'lucide-vue-next'
 import { api, assetUrl } from '../api/client'
-import { hasRuntime, runtimeSummary } from '../utils/taskRuntime'
+import { hasRuntime, runtimeListSummary, taskCardRuntimeSummary } from '../utils/taskRuntime'
 
 const showToast = inject('showToast')
 const router = useRouter()
@@ -21,6 +21,7 @@ let clockTimer = null
 
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
 const pagedItems = computed(() => items.value)
+const listRuntime = computed(() => runtimeListSummary(items.value))
 
 function statusText(status) {
   const map = {
@@ -92,7 +93,7 @@ function previewImages(item) {
 }
 
 function taskRuntime(item) {
-  return runtimeSummary(item)
+  return taskCardRuntimeSummary(item)
 }
 
 function notifyTaskFailures(nextItems) {
@@ -197,6 +198,12 @@ onBeforeUnmount(() => {
         </select>
       </label>
     </section>
+    <section v-if="listRuntime.visible" class="runtime-panel list-runtime">
+      <div class="runtime-tags">
+        <span v-for="part in listRuntime.parts" :key="part">{{ part }}</span>
+      </div>
+      <p v-if="listRuntime.currentText">{{ listRuntime.currentText }}</p>
+    </section>
 
     <div v-if="items.length">
       <section class="history-grid">
@@ -217,7 +224,7 @@ onBeforeUnmount(() => {
           <p class="task-meta">
             已完成 {{ item.completed_images }} / {{ item.total_images }} 张 · {{ elapsedLabel(item) }}
           </p>
-          <div v-if="hasRuntime(item)" class="runtime-panel compact-runtime">
+          <div v-if="hasRuntime(item) && (taskRuntime(item).parts.length || taskRuntime(item).currentText)" class="runtime-panel compact-runtime">
             <div class="runtime-tags">
               <span v-for="part in taskRuntime(item).parts" :key="part">{{ part }}</span>
             </div>

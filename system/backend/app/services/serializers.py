@@ -83,6 +83,7 @@ def task_response(row, generations: list[dict] | None = None, preview_images: li
         "prompt": row["prompt"],
         "requested_count": row["requested_count"],
         "quality": row["quality"],
+        "channel_id": row["channel_id"],
         "model": row["model"] if "model" in row.keys() else "",
         "aspect_ratio": row["aspect_ratio"],
         "resolution": row["resolution"],

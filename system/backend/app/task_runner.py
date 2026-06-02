@@ -620,7 +620,14 @@ async def _process_generation(
 
 
 async def _run_batch_image_task(task_id: str, channel: dict, generation_rows: list) -> None:
-    concurrency = min(_concurrency_limit(channel), max(len(generation_rows), 1))
+    generation_rows = [
+        row for row in generation_rows
+        if _generated_count(row["id"]) < row["requested_count"]
+    ]
+    if not generation_rows:
+        _finish_task_from_generations(task_id)
+        return
+    concurrency = min(_concurrency_limit(channel), len(generation_rows))
     _set_task_concurrency(task_id, concurrency)
     next_index = 0
     pending: dict[asyncio.Task, object] = {}
@@ -719,6 +726,11 @@ async def run_task(task_id: str) -> None:
         return
 
     channel = row_to_channel(channel_row, include_secret=True)
+    remaining_items = sum(
+        max(0, row["requested_count"] - _generated_count(row["id"]))
+        for row in generation_rows
+    )
+    _reset_task_runtime(task_id, min(_concurrency_limit(channel), max(remaining_items, 1)))
 
     try:
         if task["task_type"] == "batch_image":

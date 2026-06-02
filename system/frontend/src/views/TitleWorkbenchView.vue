@@ -25,6 +25,7 @@ const editingTitle = ref('')
 const messageListRef = ref(null)
 const expandedReasoning = ref({})
 const channelId = ref('')
+const baseLoaded = ref(false)
 
 const modeOptions = [
   { value: 'instant', label: 'Instant' },
@@ -83,6 +84,25 @@ function syncTextModel() {
     : textModelOptions.value[0] || ''
 }
 
+function chooseChannel(activeId) {
+  const available = new Set(channels.value.map((item) => String(item.id)))
+  return [
+    channelId.value,
+    localStorage.getItem(CHANNEL_KEY),
+    activeId,
+    channels.value[0]?.id,
+  ]
+    .map((value) => String(value || ''))
+    .find((value) => value && available.has(value)) || ''
+}
+
+function persistTitleSelection() {
+  if (channelId.value) localStorage.setItem(CHANNEL_KEY, channelId.value)
+  localStorage.setItem(DRAFT_KEY, JSON.stringify(draft))
+  localStorage.setItem(MODEL_KEY, draft.text_model || '')
+  localStorage.setItem(MODE_KEY, draft.thinking_mode || 'instant')
+}
+
 function conversationTitle(text = '') {
   const base = clean(text).split('\n')[0] || '新建标题'
   return base.length > 28 ? `${base.slice(0, 28)}...` : base
@@ -119,11 +139,10 @@ async function loadBase() {
     ])
     conversations.value = conversationData.items || []
     channels.value = channelData.items || []
-    const savedChannel = localStorage.getItem(CHANNEL_KEY) || ''
-    channelId.value = channels.value.some((item) => String(item.id) === savedChannel)
-      ? savedChannel
-      : String(channels.value[0]?.id || '')
+    const activeChannel = channels.value.find((item) => item.is_active)
+    channelId.value = chooseChannel(activeChannel?.id)
     syncTextModel()
+    baseLoaded.value = true
     if (!activeId.value && conversations.value[0]) await openConversation(conversations.value[0].id)
   } catch (error) {
     showToast(error.message, 'error')
@@ -213,6 +232,7 @@ async function send() {
   const conversationId = activeId.value || await createConversation(conversationTitle(content))
   if (!conversationId) return
 
+  persistTitleSelection()
   messageInput.value = ''
   messages.value.push({ id: `local-${Date.now()}`, role: 'user', content })
   const assistant = { id: `stream-${Date.now()}`, role: 'assistant', content: '', reasoning: '' }
@@ -258,14 +278,12 @@ function handleComposerKeydown(event) {
 }
 
 watch(draft, () => {
-  localStorage.setItem(DRAFT_KEY, JSON.stringify(draft))
-  localStorage.setItem(MODEL_KEY, draft.text_model || '')
-  localStorage.setItem(MODE_KEY, draft.thinking_mode || 'instant')
+  if (baseLoaded.value) persistTitleSelection()
 }, { deep: true })
 
 watch(channelId, (value) => {
-  if (value) localStorage.setItem(CHANNEL_KEY, value)
   syncTextModel()
+  if (value && baseLoaded.value) persistTitleSelection()
 })
 
 onMounted(async () => {
