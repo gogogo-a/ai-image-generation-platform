@@ -1,0 +1,62 @@
+from __future__ import annotations
+
+from fastapi import Header, HTTPException, Request
+
+from .database import connect
+
+
+def user_response(row) -> dict:
+    return {
+        "id": row["id"],
+        "username": row["username"],
+        "email": row["email"],
+        "role": row["role"],
+        "is_active": bool(row["is_active"]),
+        "can_view_all": bool(row["can_view_all"]),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _token_from_request(request: Request, authorization: str | None) -> str:
+    if authorization and authorization.lower().startswith("bearer "):
+        return authorization.split(" ", 1)[1].strip()
+    return request.cookies.get("session_token") or ""
+
+
+def current_user(request: Request, authorization: str | None = Header(default=None)) -> dict:
+    token = _token_from_request(request, authorization)
+    if not token:
+        raise HTTPException(status_code=401, detail="请先登录。")
+    with connect() as conn:
+        row = conn.execute(
+            """
+            SELECT u.*
+            FROM sessions s
+            JOIN users u ON u.id = s.user_id
+            WHERE s.token = ?
+            """,
+            (token,),
+        ).fetchone()
+    if not row or not row["is_active"]:
+        raise HTTPException(status_code=401, detail="登录已失效，请重新登录。")
+    return dict(row)
+
+
+def optional_user(request: Request, authorization: str | None = Header(default=None)) -> dict | None:
+    try:
+        return current_user(request, authorization)
+    except HTTPException:
+        return None
+
+
+def require_admin(user: dict) -> dict:
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="没有权限访问。")
+    return user
+
+
+def can_view_task(user: dict, task_row) -> bool:
+    if user["role"] == "admin" or user.get("can_view_all"):
+        return True
+    return task_row and task_row["user_id"] == user["id"]

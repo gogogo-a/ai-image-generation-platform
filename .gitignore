@@ -1,0 +1,12 @@
+.DS_Store
+**/.DS_Store
+
+*.zip
+linux_release/
+verify_linux_zip/
+
+__pycache__/
+*.py[cod]
+
+system/python/
+system/backend/runtime/
