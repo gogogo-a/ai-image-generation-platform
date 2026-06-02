@@ -1,6 +1,6 @@
 <script setup>
 import { RouterLink } from 'vue-router'
-import { BarChart3, Download, Image, KeyRound, Layers, LogOut, MessageSquareText, Users, UserPlus, WandSparkles } from 'lucide-vue-next'
+import { BarChart3, Download, Image, KeyRound, Layers, LogOut, MessageSquareText, UserCircle, Users, UserPlus, WandSparkles } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { api } from '../api/client'
 
@@ -12,6 +12,8 @@ const navItems = computed(() => {
     { to: '/titles', label: '标题生成', icon: MessageSquareText },
     { to: '/history', label: '作品记录', icon: Download },
     { to: '/templates', label: '风格模板', icon: Layers },
+    { to: '/settings', label: 'API 配置', icon: KeyRound },
+    { to: '/profile', label: '个人信息', icon: UserCircle },
   ]
   if (user.value?.role !== 'admin') return common
   return [
@@ -19,7 +21,6 @@ const navItems = computed(() => {
     ...common,
     { to: '/users', label: '用户管理', icon: Users },
     { to: '/invites', label: '邀请管理', icon: UserPlus },
-    { to: '/settings', label: 'API 配置', icon: KeyRound },
   ]
 })
 

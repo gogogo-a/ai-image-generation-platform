@@ -14,7 +14,7 @@ from ..database import (
     row_to_channel,
     row_to_template,
 )
-from ..dependencies import current_user, require_admin
+from ..dependencies import current_user
 from ..model_client import fetch_models
 from ..schemas import ApiChannelCreate, ApiChannelUpdate, ApiModelFetch, ConfigUpdate, StyleTemplateCreate, StyleTemplateUpdate
 from ..security import encrypt_value
@@ -39,20 +39,19 @@ def model_payload(models) -> str:
 
 @router.get("/config")
 def get_config(user: dict = Depends(current_user)) -> dict:
-    active = get_active_channel()
+    active = get_active_channel(user["id"])
     if active:
         active.pop("api_key", None)
     return {
         "active_channel": active,
-        "templates": list_style_templates(active_only=True),
+        "templates": list_style_templates(user["id"], active_only=True),
         **config_options(),
     }
 
 
 @router.put("/config")
 def update_config(payload: ConfigUpdate, user: dict = Depends(current_user)) -> dict:
-    require_admin(user)
-    active = get_active_channel()
+    active = get_active_channel(user["id"])
     if not active:
         raise HTTPException(status_code=400, detail="请先添加 API 配置。")
     fields = []
@@ -74,34 +73,41 @@ def update_config(payload: ConfigUpdate, user: dict = Depends(current_user)) -> 
         values.append(now_iso())
         values.append(active["id"])
         with connect() as conn:
-            conn.execute(f"UPDATE api_channels SET {', '.join(fields)} WHERE id = ?", values)
+            values.append(user["id"])
+            conn.execute(f"UPDATE api_channels SET {', '.join(fields)} WHERE id = ? AND user_id = ?", values)
     return get_config(user)
 
 
 @router.get("/api-keys")
 def list_api_keys(user: dict = Depends(current_user)) -> dict:
     with connect() as conn:
-        rows = conn.execute("SELECT * FROM api_channels ORDER BY is_active DESC, id DESC").fetchall()
+        rows = conn.execute(
+            "SELECT * FROM api_channels WHERE user_id = ? ORDER BY is_active DESC, id DESC",
+            (user["id"],),
+        ).fetchall()
     return {"items": [row_to_channel(row) for row in rows]}
 
 
 @router.post("/api-keys")
 def create_api_key(payload: ApiChannelCreate, user: dict = Depends(current_user)) -> dict:
-    require_admin(user)
     created_at = now_iso()
     with connect() as conn:
-        existing_count = conn.execute("SELECT COUNT(*) AS total FROM api_channels").fetchone()["total"]
+        existing_count = conn.execute(
+            "SELECT COUNT(*) AS total FROM api_channels WHERE user_id = ?",
+            (user["id"],),
+        ).fetchone()["total"]
         should_activate = payload.is_active or existing_count == 0
         if should_activate:
-            conn.execute("UPDATE api_channels SET is_active = 0")
+            conn.execute("UPDATE api_channels SET is_active = 0 WHERE user_id = ?", (user["id"],))
         cursor = conn.execute(
             """
             INSERT INTO api_channels
-                (name, base_url, api_key_encrypted, model, text_model, models_json, models_updated_at,
+                (user_id, name, base_url, api_key_encrypted, model, text_model, models_json, models_updated_at,
                  max_batch_size, is_active, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
+                user["id"],
                 payload.name.strip(),
                 payload.base_url.strip(),
                 encrypt_value(payload.api_key.strip()),
@@ -121,7 +127,6 @@ def create_api_key(payload: ApiChannelCreate, user: dict = Depends(current_user)
 
 @router.put("/api-keys/{channel_id}")
 def update_api_key(channel_id: int, payload: ApiChannelUpdate, user: dict = Depends(current_user)) -> dict:
-    require_admin(user)
     fields = []
     values = []
     for key in ("name", "base_url", "model", "text_model"):
@@ -148,20 +153,29 @@ def update_api_key(channel_id: int, payload: ApiChannelUpdate, user: dict = Depe
     fields.append("updated_at = ?")
     values.append(now_iso())
     values.append(channel_id)
+    values.append(user["id"])
     with connect() as conn:
-        exists = conn.execute("SELECT id FROM api_channels WHERE id = ?", (channel_id,)).fetchone()
+        exists = conn.execute(
+            "SELECT id FROM api_channels WHERE id = ? AND user_id = ?",
+            (channel_id, user["id"]),
+        ).fetchone()
         if not exists:
             raise HTTPException(status_code=404, detail="配置不存在。")
         if payload.is_active:
-            conn.execute("UPDATE api_channels SET is_active = 0 WHERE id != ?", (channel_id,))
-        conn.execute(f"UPDATE api_channels SET {', '.join(fields)} WHERE id = ?", values)
-        row = conn.execute("SELECT * FROM api_channels WHERE id = ?", (channel_id,)).fetchone()
+            conn.execute(
+                "UPDATE api_channels SET is_active = 0 WHERE user_id = ? AND id != ?",
+                (user["id"], channel_id),
+            )
+        conn.execute(f"UPDATE api_channels SET {', '.join(fields)} WHERE id = ? AND user_id = ?", values)
+        row = conn.execute(
+            "SELECT * FROM api_channels WHERE id = ? AND user_id = ?",
+            (channel_id, user["id"]),
+        ).fetchone()
     return {"item": row_to_channel(row)}
 
 
 @router.post("/api-keys/models")
 async def fetch_api_key_models(payload: ApiModelFetch, user: dict = Depends(current_user)) -> dict:
-    require_admin(user)
     if not payload.api_key or not payload.api_key.strip():
         raise HTTPException(status_code=400, detail="请填写 API Key。")
     try:
@@ -172,9 +186,11 @@ async def fetch_api_key_models(payload: ApiModelFetch, user: dict = Depends(curr
 
 @router.post("/api-keys/{channel_id}/models")
 async def refresh_api_key_models(channel_id: int, payload: ApiModelFetch, user: dict = Depends(current_user)) -> dict:
-    require_admin(user)
     with connect() as conn:
-        row = conn.execute("SELECT * FROM api_channels WHERE id = ?", (channel_id,)).fetchone()
+        row = conn.execute(
+            "SELECT * FROM api_channels WHERE id = ? AND user_id = ?",
+            (channel_id, user["id"]),
+        ).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="配置不存在。")
 
@@ -194,49 +210,60 @@ async def refresh_api_key_models(channel_id: int, payload: ApiModelFetch, user: 
             """
             UPDATE api_channels
             SET models_json = ?, models_updated_at = ?, model = ?, text_model = ?, updated_at = ?
-            WHERE id = ?
+            WHERE id = ? AND user_id = ?
             """,
-            (dump_channel_models(data["items"]), updated_at, image_model, text_model, updated_at, channel_id),
+            (dump_channel_models(data["items"]), updated_at, image_model, text_model, updated_at, channel_id, user["id"]),
         )
-        updated = conn.execute("SELECT * FROM api_channels WHERE id = ?", (channel_id,)).fetchone()
+        updated = conn.execute(
+            "SELECT * FROM api_channels WHERE id = ? AND user_id = ?",
+            (channel_id, user["id"]),
+        ).fetchone()
     return {"item": row_to_channel(updated), "items": data["items"], "model": image_model, "text_model": text_model}
 
 
 @router.delete("/api-keys/{channel_id}")
 def delete_api_key(channel_id: int, user: dict = Depends(current_user)) -> dict:
-    require_admin(user)
     with connect() as conn:
-        row = conn.execute("SELECT * FROM api_channels WHERE id = ?", (channel_id,)).fetchone()
+        row = conn.execute(
+            "SELECT * FROM api_channels WHERE id = ? AND user_id = ?",
+            (channel_id, user["id"]),
+        ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="配置不存在。")
         was_active = bool(row["is_active"])
-        conn.execute("DELETE FROM api_channels WHERE id = ?", (channel_id,))
+        conn.execute("DELETE FROM api_channels WHERE id = ? AND user_id = ?", (channel_id, user["id"]))
         if was_active:
-            next_row = conn.execute("SELECT id FROM api_channels ORDER BY id DESC LIMIT 1").fetchone()
+            next_row = conn.execute(
+                "SELECT id FROM api_channels WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+                (user["id"],),
+            ).fetchone()
             if next_row:
-                conn.execute("UPDATE api_channels SET is_active = 1 WHERE id = ?", (next_row["id"],))
+                conn.execute(
+                    "UPDATE api_channels SET is_active = 1 WHERE id = ? AND user_id = ?",
+                    (next_row["id"], user["id"]),
+                )
     return {"ok": True}
 
 
 @router.get("/templates")
 def list_templates(user: dict = Depends(current_user)) -> dict:
-    return {"items": list_style_templates(active_only=False)}
+    return {"items": list_style_templates(user["id"], active_only=False)}
 
 
 @router.post("/templates")
 def create_template(payload: StyleTemplateCreate, user: dict = Depends(current_user)) -> dict:
-    require_admin(user)
     created_at = now_iso()
     template_key = f"custom_{uuid4().hex}"
     with connect() as conn:
         conn.execute(
             """
             INSERT INTO style_templates
-                (key, name, description, prompt, is_system, is_active, created_at, updated_at)
-            VALUES (?, ?, ?, ?, 0, ?, ?, ?)
+                (key, user_id, name, description, prompt, is_system, is_active, template_type, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, 0, ?, 'image', ?, ?)
             """,
             (
                 template_key,
+                user["id"],
                 payload.name.strip(),
                 payload.description.strip(),
                 payload.prompt.strip(),
@@ -245,13 +272,15 @@ def create_template(payload: StyleTemplateCreate, user: dict = Depends(current_u
                 created_at,
             ),
         )
-        row = conn.execute("SELECT * FROM style_templates WHERE key = ?", (template_key,)).fetchone()
+        row = conn.execute(
+            "SELECT * FROM style_templates WHERE key = ? AND user_id = ? AND template_type = 'image'",
+            (template_key, user["id"]),
+        ).fetchone()
     return {"item": row_to_template(row)}
 
 
 @router.put("/templates/{template_key}")
 def update_template(template_key: str, payload: StyleTemplateUpdate, user: dict = Depends(current_user)) -> dict:
-    require_admin(user)
     fields = []
     values = []
     for key in ("name", "description", "prompt"):
@@ -263,30 +292,37 @@ def update_template(template_key: str, payload: StyleTemplateUpdate, user: dict 
         fields.append("is_active = ?")
         values.append(1 if payload.is_active else 0)
     if not fields:
-        template = get_style_template(template_key)
+        template = get_style_template(template_key, user["id"])
         if not template:
             raise HTTPException(status_code=404, detail="模板不存在。")
         return {"item": template}
     fields.append("updated_at = ?")
     values.append(now_iso())
     values.append(template_key)
+    values.append(user["id"])
     with connect() as conn:
-        exists = conn.execute("SELECT key FROM style_templates WHERE key = ?", (template_key,)).fetchone()
+        exists = conn.execute(
+            "SELECT key FROM style_templates WHERE key = ? AND user_id = ? AND template_type = 'image'",
+            (template_key, user["id"]),
+        ).fetchone()
         if not exists:
             raise HTTPException(status_code=404, detail="模板不存在。")
-        conn.execute(f"UPDATE style_templates SET {', '.join(fields)} WHERE key = ?", values)
-        row = conn.execute("SELECT * FROM style_templates WHERE key = ?", (template_key,)).fetchone()
+        conn.execute(f"UPDATE style_templates SET {', '.join(fields)} WHERE key = ? AND user_id = ?", values)
+        row = conn.execute(
+            "SELECT * FROM style_templates WHERE key = ? AND user_id = ? AND template_type = 'image'",
+            (template_key, user["id"]),
+        ).fetchone()
     return {"item": row_to_template(row)}
 
 
 @router.delete("/templates/{template_key}")
 def delete_template(template_key: str, user: dict = Depends(current_user)) -> dict:
-    require_admin(user)
     with connect() as conn:
-        row = conn.execute("SELECT * FROM style_templates WHERE key = ?", (template_key,)).fetchone()
+        row = conn.execute(
+            "SELECT * FROM style_templates WHERE key = ? AND user_id = ? AND template_type = 'image'",
+            (template_key, user["id"]),
+        ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="模板不存在。")
-        if row["is_system"]:
-            raise HTTPException(status_code=400, detail="系统模板不能删除。")
-        conn.execute("DELETE FROM style_templates WHERE key = ?", (template_key,))
+        conn.execute("DELETE FROM style_templates WHERE key = ? AND user_id = ?", (template_key, user["id"]))
     return {"ok": True}

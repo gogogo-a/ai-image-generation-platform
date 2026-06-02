@@ -45,6 +45,126 @@ def _add_column(conn: sqlite3.Connection, table: str, column: str, definition: s
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
 
+def _legacy_email(row: sqlite3.Row) -> str:
+    email = (row["email"] or "").strip().lower()
+    if email:
+        return email
+    username = (row["username"] or "").strip().lower()
+    if "@" in username:
+        return username
+    return f"{username or 'user'}@local"
+
+
+def _migrate_users_to_email_identity(conn: sqlite3.Connection) -> None:
+    columns = _columns(conn, "users")
+    if "username" not in columns:
+        return
+    rows = conn.execute("SELECT * FROM users ORDER BY id ASC").fetchall()
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute("PRAGMA legacy_alter_table = ON")
+    conn.execute("ALTER TABLE users RENAME TO users_legacy")
+    conn.execute(
+        """
+        CREATE TABLE users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            email TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'user',
+            is_active INTEGER NOT NULL DEFAULT 1,
+            can_view_all INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    used_emails: set[str] = set()
+    for row in rows:
+        email = _legacy_email(row)
+        if email in used_emails:
+            email = f"user-{row['id']}@local"
+        used_emails.add(email)
+        conn.execute(
+            """
+            INSERT INTO users
+                (id, email, password_hash, role, is_active, can_view_all, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                row["id"],
+                email,
+                row["password_hash"],
+                row["role"],
+                row["is_active"],
+                row["can_view_all"],
+                row["created_at"],
+                row["updated_at"],
+            ),
+        )
+    conn.execute("DROP TABLE users_legacy")
+    conn.execute("PRAGMA legacy_alter_table = OFF")
+    conn.execute("PRAGMA foreign_keys = ON")
+
+
+def _quote_identifier(value: str) -> str:
+    return '"' + value.replace('"', '""') + '"'
+
+
+def _user_legacy_fk_tables(conn: sqlite3.Connection) -> list[str]:
+    tables = [
+        row["name"]
+        for row in conn.execute(
+            """
+            SELECT name
+            FROM sqlite_master
+            WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+            ORDER BY name ASC
+            """
+        ).fetchall()
+    ]
+    affected = []
+    for table in tables:
+        foreign_keys = conn.execute(f"PRAGMA foreign_key_list({_quote_identifier(table)})").fetchall()
+        if any(row["table"] == "users_legacy" for row in foreign_keys):
+            affected.append(table)
+    return affected
+
+
+def _repair_users_legacy_foreign_keys(conn: sqlite3.Connection) -> None:
+    affected = _user_legacy_fk_tables(conn)
+    if not affected:
+        return
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute("PRAGMA legacy_alter_table = ON")
+    for table in affected:
+        create_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table,),
+        ).fetchone()
+        if not create_row or not create_row["sql"]:
+            continue
+        backup = f"{table}_legacy_fk"
+        create_sql = create_row["sql"]
+        create_sql = create_sql.replace("REFERENCES users_legacy", "REFERENCES users")
+        create_sql = create_sql.replace('REFERENCES "users_legacy"', 'REFERENCES "users"')
+        create_sql = create_sql.replace("REFERENCES 'users_legacy'", "REFERENCES 'users'")
+        conn.execute(f"ALTER TABLE {_quote_identifier(table)} RENAME TO {_quote_identifier(backup)}")
+        conn.execute(create_sql)
+        columns = [row["name"] for row in conn.execute(f"PRAGMA table_info({_quote_identifier(backup)})").fetchall()]
+        column_sql = ", ".join(_quote_identifier(column) for column in columns)
+        conn.execute(
+            f"""
+            INSERT INTO {_quote_identifier(table)} ({column_sql})
+            SELECT {column_sql}
+            FROM {_quote_identifier(backup)}
+            """
+        )
+        conn.execute(f"DROP TABLE {_quote_identifier(backup)}")
+    conn.execute("PRAGMA legacy_alter_table = OFF")
+    conn.execute("PRAGMA foreign_keys = ON")
+
+
 def normalize_model_type(value: str | None) -> str:
     clean = (value or "unknown").strip().lower()
     return clean if clean in MODEL_TYPES else "unknown"
@@ -84,26 +204,30 @@ def dump_channel_models(models) -> str:
     return json.dumps(normalize_channel_models(models), ensure_ascii=False)
 
 
-def title_template_seed() -> list[tuple[str, str, str]]:
+def title_template_seed() -> list[tuple[str, str, str, str]]:
     return [
         (
             "amazon",
             "Amazon 标题",
+            "适合 Amazon 商品标题",
             "根据商品信息生成 Amazon 商品标题。标题要清晰包含核心关键词、适用场景、规格卖点，避免夸张承诺。按本次选择的数量输出 Markdown 编号列表，每个标题都要可直接使用。",
         ),
         (
             "tiktok",
             "TikTok Shop 标题",
+            "适合 TikTok Shop 货架标题",
             "根据商品信息生成 TikTok Shop 商品标题。标题要短促、有购买吸引力，突出使用场景和核心卖点。按本次选择的数量输出 Markdown 编号列表，并兼顾短视频货架搜索。",
         ),
         (
             "seo",
             "独立站 SEO 标题",
+            "适合独立站搜索标题",
             "根据商品信息生成独立站 SEO 商品标题。标题要自然包含搜索关键词，兼顾点击率和可读性。按本次选择的数量输出 Markdown 编号列表，可补充简短关键词组合建议。",
         ),
         (
             "xiaohongshu",
             "小红书标题",
+            "适合小红书种草标题",
             "根据商品信息生成小红书风格标题。标题要口语化、有种草感但不夸大。按本次选择的数量输出 Markdown 编号列表，可补充适合搭配的标签。",
         ),
     ]
@@ -115,6 +239,7 @@ def init_db() -> None:
             """
             CREATE TABLE IF NOT EXISTS api_channels (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER,
                 name TEXT NOT NULL,
                 base_url TEXT NOT NULL,
                 api_key_encrypted TEXT NOT NULL,
@@ -125,13 +250,13 @@ def init_db() -> None:
                 max_batch_size INTEGER NOT NULL,
                 is_active INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
             );
 
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT NOT NULL UNIQUE,
-                email TEXT UNIQUE,
+                email TEXT NOT NULL UNIQUE,
                 password_hash TEXT NOT NULL,
                 role TEXT NOT NULL DEFAULT 'user',
                 is_active INTEGER NOT NULL DEFAULT 1,
@@ -191,17 +316,24 @@ def init_db() -> None:
 
             CREATE TABLE IF NOT EXISTS style_templates (
                 key TEXT PRIMARY KEY,
+                user_id INTEGER,
                 name TEXT NOT NULL,
                 description TEXT NOT NULL,
                 prompt TEXT NOT NULL,
                 is_system INTEGER NOT NULL DEFAULT 0,
                 is_active INTEGER NOT NULL DEFAULT 1,
+                template_type TEXT NOT NULL DEFAULT 'image',
                 created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
             );
 
             CREATE TABLE IF NOT EXISTS tasks (
                 id TEXT PRIMARY KEY,
+                user_id INTEGER,
+                admin_visible INTEGER NOT NULL DEFAULT 0,
+                task_type TEXT NOT NULL DEFAULT 'image',
+                task_name TEXT NOT NULL DEFAULT '',
                 template_key TEXT NOT NULL,
                 template_name TEXT NOT NULL,
                 prompt TEXT NOT NULL,
@@ -223,6 +355,7 @@ def init_db() -> None:
                 created_at TEXT NOT NULL,
                 started_at TEXT,
                 completed_at TEXT,
+                updated_at TEXT NOT NULL DEFAULT '',
                 FOREIGN KEY(channel_id) REFERENCES api_channels(id) ON DELETE SET NULL
             );
 
@@ -269,9 +402,11 @@ def init_db() -> None:
                 key TEXT PRIMARY KEY,
                 user_id INTEGER,
                 name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
                 prompt TEXT NOT NULL,
                 is_system INTEGER NOT NULL DEFAULT 0,
                 is_active INTEGER NOT NULL DEFAULT 1,
+                template_type TEXT NOT NULL DEFAULT 'title',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -315,6 +450,7 @@ def init_db() -> None:
             );
             """
         )
+        _add_column(conn, "api_channels", "user_id", "INTEGER")
         _add_column(conn, "api_channels", "text_model", f"TEXT NOT NULL DEFAULT '{DEFAULT_TEXT_MODEL}'")
         _add_column(conn, "api_channels", "models_json", "TEXT NOT NULL DEFAULT '[]'")
         _add_column(conn, "api_channels", "models_updated_at", "TEXT")
@@ -341,7 +477,9 @@ def init_db() -> None:
         if "quality" not in task_columns:
             conn.execute("ALTER TABLE tasks ADD COLUMN quality TEXT NOT NULL DEFAULT 'auto'")
         _add_column(conn, "tasks", "user_id", "INTEGER")
+        _add_column(conn, "tasks", "admin_visible", "INTEGER NOT NULL DEFAULT 0")
         _add_column(conn, "tasks", "task_type", "TEXT NOT NULL DEFAULT 'image'")
+        _add_column(conn, "tasks", "task_name", "TEXT NOT NULL DEFAULT ''")
         _add_column(conn, "tasks", "aspect_ratio", "TEXT NOT NULL DEFAULT '1:1'")
         _add_column(conn, "tasks", "resolution", "TEXT NOT NULL DEFAULT '1024'")
         _add_column(conn, "tasks", "output_size", "TEXT NOT NULL DEFAULT '1024x1024'")
@@ -350,26 +488,38 @@ def init_db() -> None:
         _add_column(conn, "tasks", "active_workers", "INTEGER NOT NULL DEFAULT 0")
         _add_column(conn, "tasks", "attempt_count", "INTEGER NOT NULL DEFAULT 0")
         _add_column(conn, "tasks", "auto_retry_count", "INTEGER NOT NULL DEFAULT 0")
+        _add_column(conn, "tasks", "updated_at", "TEXT NOT NULL DEFAULT ''")
         _add_column(conn, "title_templates", "user_id", "INTEGER")
+        _add_column(conn, "style_templates", "user_id", "INTEGER")
+        _add_column(conn, "style_templates", "template_type", "TEXT NOT NULL DEFAULT 'image'")
+        _add_column(conn, "title_templates", "description", "TEXT NOT NULL DEFAULT ''")
+        _add_column(conn, "title_templates", "template_type", "TEXT NOT NULL DEFAULT 'title'")
         _add_column(conn, "title_messages", "reasoning_content", "TEXT NOT NULL DEFAULT ''")
+        _migrate_users_to_email_identity(conn)
+        _repair_users_legacy_foreign_keys(conn)
+        conn.execute("UPDATE style_templates SET template_type = 'image' WHERE template_type IS NULL OR template_type = ''")
+        conn.execute("UPDATE title_templates SET template_type = 'title' WHERE template_type IS NULL OR template_type = ''")
         conn.execute("UPDATE tasks SET quality = 'medium' WHERE quality = 'standard'")
         conn.execute("UPDATE tasks SET quality = 'high' WHERE quality = 'hd'")
+        conn.execute("UPDATE tasks SET updated_at = created_at WHERE updated_at IS NULL OR updated_at = ''")
         conn.execute("UPDATE generations SET quality = 'medium' WHERE quality = 'standard'")
         conn.execute("UPDATE generations SET quality = 'high' WHERE quality = 'hd'")
         created_at = now_iso()
-        admin = conn.execute("SELECT * FROM users WHERE username = 'admin'").fetchone()
+        admin = conn.execute("SELECT * FROM users WHERE email = 'admin@local'").fetchone()
         if not admin:
             cursor = conn.execute(
                 """
                 INSERT INTO users
-                    (username, email, password_hash, role, is_active, can_view_all, created_at, updated_at)
-                VALUES ('admin', 'admin@local', ?, 'admin', 1, 1, ?, ?)
+                    (email, password_hash, role, is_active, can_view_all, created_at, updated_at)
+                VALUES ('admin@local', ?, 'admin', 1, 1, ?, ?)
                 """,
                 (hash_password("123456"), created_at, created_at),
             )
             admin_id = cursor.lastrowid
         else:
             admin_id = admin["id"]
+        conn.execute("UPDATE api_channels SET user_id = ? WHERE user_id IS NULL", (admin_id,))
+        conn.execute("UPDATE style_templates SET user_id = ? WHERE user_id IS NULL", (admin_id,))
         conn.execute("UPDATE tasks SET user_id = ? WHERE user_id IS NULL", (admin_id,))
         conn.execute("UPDATE generations SET user_id = ? WHERE user_id IS NULL", (admin_id,))
         for row in conn.execute(
@@ -379,28 +529,6 @@ def init_db() -> None:
                 "UPDATE generations SET input_paths = ? WHERE id = ?",
                 (dump_path_list([row["product_path"]]), row["id"]),
             )
-        template_count = conn.execute("SELECT COUNT(*) AS total FROM style_templates").fetchone()["total"]
-        if template_count == 0:
-            created_at = now_iso()
-            conn.executemany(
-                """
-                INSERT INTO style_templates
-                    (key, name, description, prompt, is_system, is_active, created_at, updated_at)
-                VALUES (?, ?, ?, ?, 1, 1, ?, ?)
-                """,
-                [
-                    (
-                        item["key"],
-                        item["name"],
-                        item["description"],
-                        item["prompt"],
-                        created_at,
-                        created_at,
-                    )
-                    for item in template_list()
-                ],
-            )
-
         count = conn.execute("SELECT COUNT(*) AS total FROM api_channels").fetchone()["total"]
         seed_key = os.getenv("OPENAI_API_KEY", "").strip()
         if count == 0 and seed_key:
@@ -408,10 +536,11 @@ def init_db() -> None:
             conn.execute(
                 """
                 INSERT INTO api_channels
-                    (name, base_url, api_key_encrypted, model, text_model, max_batch_size, is_active, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+                    (user_id, name, base_url, api_key_encrypted, model, text_model, max_batch_size, is_active, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
                 """,
                 (
+                    admin_id,
                     "默认中转通道",
                     os.getenv("OPENAI_BASE_URL", DEFAULT_BASE_URL).strip() or DEFAULT_BASE_URL,
                     encrypt_value(seed_key),
@@ -442,23 +571,23 @@ def init_db() -> None:
             conn.executemany(
                 """
                 INSERT INTO title_templates
-                    (key, user_id, name, prompt, is_system, is_active, created_at, updated_at)
-                VALUES (?, NULL, ?, ?, 1, 1, ?, ?)
+                    (key, user_id, name, description, prompt, is_system, is_active, template_type, created_at, updated_at)
+                VALUES (?, NULL, ?, ?, ?, 1, 1, 'title', ?, ?)
                 """,
                 [
-                    (key, name, prompt, created_at, created_at)
-                    for key, name, prompt in title_template_seed()
+                    (key, name, description, prompt, created_at, created_at)
+                    for key, name, description, prompt in title_template_seed()
                 ],
             )
         else:
-            for key, name, prompt in title_template_seed():
+            for key, name, description, prompt in title_template_seed():
                 conn.execute(
                     """
                     UPDATE title_templates
-                    SET name = ?, prompt = ?, updated_at = ?
+                    SET name = ?, description = ?, prompt = ?, template_type = 'title', updated_at = ?
                     WHERE key = ? AND is_system = 1
                     """,
-                    (name, prompt, now_iso(), key),
+                    (name, description, prompt, now_iso(), key),
                 )
 
 
@@ -466,6 +595,7 @@ def row_to_channel(row: sqlite3.Row, include_secret: bool = False) -> dict:
     api_key = decrypt_value(row["api_key_encrypted"])
     data = {
         "id": row["id"],
+        "user_id": row["user_id"] if "user_id" in row.keys() else None,
         "name": row["name"],
         "base_url": row["base_url"],
         "model": row["model"],
@@ -510,21 +640,27 @@ def generation_input_paths(row) -> list[str]:
     return [str(product_path)] if product_path else []
 
 
-def get_active_channel() -> dict | None:
+def get_active_channel(user_id: int) -> dict | None:
     with connect() as conn:
         row = conn.execute(
-            "SELECT * FROM api_channels WHERE is_active = 1 ORDER BY id DESC LIMIT 1"
+            "SELECT * FROM api_channels WHERE user_id = ? AND is_active = 1 ORDER BY id DESC LIMIT 1",
+            (user_id,),
         ).fetchone()
         if not row:
-            row = conn.execute("SELECT * FROM api_channels ORDER BY id DESC LIMIT 1").fetchone()
+            row = conn.execute(
+                "SELECT * FROM api_channels WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+                (user_id,),
+            ).fetchone()
         return row_to_channel(row, include_secret=True) if row else None
 
 
 def row_to_template(row: sqlite3.Row) -> dict:
     return {
         "key": row["key"],
+        "user_id": row["user_id"] if "user_id" in row.keys() else None,
         "name": row["name"],
         "description": row["description"],
+        "template_type": row["template_type"] if "template_type" in row.keys() else "image",
         "prompt": row["prompt"],
         "is_system": bool(row["is_system"]),
         "is_active": bool(row["is_active"]),
@@ -533,20 +669,20 @@ def row_to_template(row: sqlite3.Row) -> dict:
     }
 
 
-def list_style_templates(active_only: bool = False) -> list[dict]:
-    sql = "SELECT * FROM style_templates"
-    params: tuple = ()
+def list_style_templates(user_id: int, active_only: bool = False) -> list[dict]:
+    sql = "SELECT * FROM style_templates WHERE template_type = 'image' AND user_id = ?"
+    params: list = [user_id]
     if active_only:
-        sql += " WHERE is_active = 1"
-    sql += " ORDER BY is_system DESC, created_at ASC"
+        sql += " AND is_active = 1"
+    sql += " ORDER BY created_at ASC"
     with connect() as conn:
         rows = conn.execute(sql, params).fetchall()
     return [row_to_template(row) for row in rows]
 
 
-def get_style_template(key: str, active_only: bool = False) -> dict | None:
-    sql = "SELECT * FROM style_templates WHERE key = ?"
-    params: tuple = (key,)
+def get_style_template(key: str, user_id: int, active_only: bool = False) -> dict | None:
+    sql = "SELECT * FROM style_templates WHERE key = ? AND user_id = ? AND template_type = 'image'"
+    params: list = [key, user_id]
     if active_only:
         sql += " AND is_active = 1"
     with connect() as conn:

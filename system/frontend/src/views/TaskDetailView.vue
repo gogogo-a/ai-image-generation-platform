@@ -23,6 +23,14 @@ const selectedImageIds = ref([])
 let timer = null
 let clockTimer = null
 
+const currentUser = computed(() => {
+  try {
+    return JSON.parse(localStorage.getItem('auth_user') || 'null')
+  } catch {
+    return null
+  }
+})
+const canEditVisibility = computed(() => task.value && currentUser.value?.id === task.value.user_id)
 const canStop = computed(() => task.value && ['queued', 'running', 'stopping'].includes(task.value.status))
 const allImages = computed(() => {
   if (!task.value) return []
@@ -98,6 +106,36 @@ function elapsedLabel(item) {
   return `进行 ${elapsedText(item)}`
 }
 
+function durationText(startValue, endValue) {
+  const start = parseTime(startValue)
+  const end = parseTime(endValue)
+  if (!start || !end) return ''
+  const totalSeconds = Math.max(0, Math.floor((end - start) / 1000))
+  if (totalSeconds === 0) return '少于1s'
+  if (totalSeconds < 60) return `${totalSeconds}s`
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  if (minutes < 60) return `${minutes}分${seconds}s`
+  const hours = Math.floor(minutes / 60)
+  const restMinutes = minutes % 60
+  return `${hours}小时${restMinutes}分`
+}
+
+function imageDurationText(generation, image, imageIndex) {
+  const runItem = generation?.runtime_items?.[imageIndex]
+  const duration = durationText(runItem?.started_at, runItem?.completed_at || image?.created_at)
+  return duration ? `生成耗时 ${duration}` : '生成耗时 暂无'
+}
+
+function imageRunMeta(generation, imageIndex) {
+  const runItem = generation?.runtime_items?.[imageIndex]
+  if (!runItem) return ''
+  const parts = []
+  if (runItem.retry_count > 0) parts.push(`重试 ${runItem.retry_count} 次`)
+  if (runItem.attempt_count > 1) parts.push(`第 ${runItem.attempt_count} 次成功`)
+  return parts.join(' · ')
+}
+
 async function loadTask(silent = false) {
   if (!silent) isLoading.value = true
   try {
@@ -129,6 +167,25 @@ async function retryTask() {
     showToast('已继续生成剩余图片。')
     await loadTask(true)
   } catch (error) {
+    showToast(error.message, 'error')
+  }
+}
+
+async function updateVisibility(value) {
+  if (!task.value) return
+  const previous = task.value.admin_visible
+  task.value.admin_visible = value
+  try {
+    const data = await api.updateTaskVisibility(task.value.id, { admin_visible: value })
+    const existingGenerations = task.value.generations || []
+    task.value = {
+      ...task.value,
+      ...(data.task || {}),
+      generations: data.task?.generations || existingGenerations,
+    }
+    showToast(value ? '管理员已可查看。' : '已关闭管理员查看。')
+  } catch (error) {
+    task.value.admin_visible = previous
     showToast(error.message, 'error')
   }
 }
@@ -241,9 +298,9 @@ onBeforeUnmount(() => {
 
     <section v-if="task" class="task-summary-panel">
       <div>
-        <h2>{{ task.template_name }}</h2>
+        <h2>{{ task.task_name || task.template_name }}</h2>
         <p>
-          {{ task.total_items }} 组输入 · 共 {{ task.total_images }} 张 ·
+          {{ task.template_name }} · {{ task.total_items }} 组输入 · 共 {{ task.total_images }} 张 ·
           {{ qualityText(task.quality) }} · {{ task.aspect_ratio }} · {{ task.resolution }}px · {{ elapsedLabel(task) }}
         </p>
       </div>
@@ -254,6 +311,14 @@ onBeforeUnmount(() => {
         <div class="progress-fill" :style="{ width: `${task.progress}%` }"></div>
       </div>
       <p class="task-meta">已完成 {{ task.completed_images }} / {{ task.total_images }} 张</p>
+      <label v-if="canEditVisibility" class="switch-row task-visibility-row">
+        <input
+          :checked="task.admin_visible"
+          type="checkbox"
+          @change="updateVisibility($event.target.checked)"
+        />
+        <span>允许管理员查看</span>
+      </label>
       <div v-if="hasRuntime(task)" class="runtime-panel summary-runtime">
         <div class="runtime-tags">
           <span v-for="part in taskRuntime(task).parts" :key="part">{{ part }}</span>
@@ -328,7 +393,7 @@ onBeforeUnmount(() => {
             <div class="compare-title">生成图</div>
             <div v-if="item.images.length" class="generated-grid">
               <button
-                v-for="image in item.images"
+                v-for="(image, imageIndex) in item.images"
                 :key="image.id"
                 type="button"
                 class="generated-thumb"
@@ -344,9 +409,13 @@ onBeforeUnmount(() => {
                   />
                   <span>选择</span>
                 </label>
-                <span>
+                <span class="generated-preview-action">
                   <Eye :size="14" aria-hidden="true" />
                   预览
+                </span>
+                <span class="generated-image-meta">
+                  <span>{{ imageDurationText(item, image, imageIndex) }}</span>
+                  <span v-if="imageRunMeta(item, imageIndex)">{{ imageRunMeta(item, imageIndex) }}</span>
                 </span>
               </button>
             </div>

@@ -19,7 +19,9 @@ const count = ref(1)
 const quality = ref('auto')
 const aspectRatio = ref('1:1')
 const resolution = ref('1024')
+const taskName = ref('')
 const customPrompt = ref('')
+const adminVisible = ref(false)
 const qualityOptions = ref([
   { value: 'auto', label: '自动' },
   { value: 'low', label: '快速' },
@@ -113,6 +115,7 @@ async function startGenerate() {
   }
   const formData = new FormData()
   productImages.value.forEach((file) => formData.append('product_images', file))
+  formData.append('task_name', taskName.value.trim())
   formData.append('template_key', selectedTemplate.value)
   formData.append('count', String(Math.max(1, Math.min(100, Number(count.value) || 1))))
   formData.append('quality', quality.value)
@@ -121,6 +124,7 @@ async function startGenerate() {
   formData.append('custom_prompt', customPrompt.value.trim())
   formData.append('channel_id', selectedChannelId.value)
   formData.append('model', selectedModel.value)
+  formData.append('admin_visible', adminVisible.value ? 'true' : 'false')
   persistSelection()
 
   isLoading.value = true
@@ -128,6 +132,8 @@ async function startGenerate() {
     await api.createGeneration(formData)
     showToast('任务已创建，可在作品记录中查看进度。')
     productImages.value = []
+    taskName.value = ''
+    adminVisible.value = false
   } catch (error) {
     showToast(error.message, 'error')
   } finally {
@@ -188,6 +194,11 @@ onMounted(loadConfig)
 
           <div class="generate-settings-grid">
             <label class="select-field wide-field">
+              <span>任务名称</span>
+              <input v-model="taskName" type="text" maxlength="80" autocomplete="off" placeholder="不填将自动生成" />
+            </label>
+
+            <label class="select-field wide-field">
               <span>使用密钥</span>
               <select v-model="selectedChannelId" :disabled="!apiChannels.length">
                 <option value="" disabled>请选择密钥</option>
@@ -247,6 +258,11 @@ onMounted(loadConfig)
                   {{ item.label }}
                 </option>
               </select>
+            </label>
+
+            <label class="switch-row wide-field">
+              <input v-model="adminVisible" type="checkbox" />
+              <span>允许管理员查看</span>
             </label>
           </div>
 

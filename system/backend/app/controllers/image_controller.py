@@ -9,7 +9,8 @@ from fastapi.responses import FileResponse, StreamingResponse
 
 from ..database import connect, generation_input_paths, now_iso
 from ..dependencies import can_view_task, current_user
-from ..storage import OUTPUT_DIR, UPLOAD_DIR, UserFacingError
+from ..schemas import TaskVisibilityUpdate
+from ..storage import OUTPUT_DIR, UPLOAD_DIR, UserFacingError, ensure_thumbnail
 from ..task_runner import start_task
 from ..services.serializers import (
     generated_image_response,
@@ -35,11 +36,12 @@ def clean_error(exc: Exception) -> HTTPException:
 def _task_filter(user: dict, alias: str = "") -> tuple[str, list]:
     prefix = f"{alias}." if alias else ""
     if user["role"] == "admin" or user.get("can_view_all"):
-        return "1 = 1", []
+        return f"({prefix}user_id = ? OR {prefix}admin_visible = 1)", [user["id"]]
     return f"{prefix}user_id = ?", [user["id"]]
 
 
 def _refresh_task_runtime(conn, task_id: str) -> None:
+    updated_at = now_iso()
     row = conn.execute(
         """
         SELECT
@@ -54,16 +56,36 @@ def _refresh_task_runtime(conn, task_id: str) -> None:
     conn.execute(
         """
         UPDATE tasks
-        SET active_workers = ?, attempt_count = ?, auto_retry_count = ?
+        SET active_workers = ?, attempt_count = ?, auto_retry_count = ?, updated_at = ?
         WHERE id = ?
         """,
-        (row["active"], row["attempts"], row["retries"], task_id),
+        (row["active"], row["attempts"], row["retries"], updated_at, task_id),
     )
+
+
+def _current_cursor() -> str:
+    with connect() as conn:
+        row = conn.execute(
+            """
+            SELECT MAX(changed_at) AS cursor
+            FROM (
+                SELECT updated_at AS changed_at FROM tasks
+                UNION ALL
+                SELECT created_at AS changed_at FROM generated_images
+            )
+            """
+        ).fetchone()
+    return row["cursor"] or now_iso()
+
+
+def _normalize_cursor(value: str) -> str:
+    return value.strip().replace("Z", "+00:00")
 
 
 @router.post("/generations")
 async def create_generation(
     product_images: list[UploadFile] = File(...),
+    task_name: str = Form(""),
     template_key: str = Form(""),
     count: int = Form(...),
     quality: str = Form("auto"),
@@ -72,12 +94,14 @@ async def create_generation(
     model: str = Form(""),
     aspect_ratio: str = Form("1:1"),
     resolution: str = Form("1024"),
+    admin_visible: bool = Form(False),
     user: dict = Depends(current_user),
 ) -> dict:
     try:
         task = await create_image_task(
             user=user,
             product_images=product_images,
+            task_name=task_name,
             template_key=template_key,
             count=count,
             quality=quality,
@@ -86,6 +110,7 @@ async def create_generation(
             model=model,
             aspect_ratio=aspect_ratio,
             resolution=resolution,
+            admin_visible=admin_visible,
         )
         return {"task": task}
     except Exception as exc:
@@ -95,6 +120,7 @@ async def create_generation(
 @router.post("/batch-image")
 async def create_batch_image(
     images: list[UploadFile] = File(...),
+    task_name: str = Form(""),
     mode: str = Form("optimize"),
     target_language: str = Form("中文"),
     custom_prompt: str = Form(""),
@@ -103,12 +129,14 @@ async def create_batch_image(
     model: str = Form(""),
     aspect_ratio: str = Form("1:1"),
     resolution: str = Form("1024"),
+    admin_visible: bool = Form(False),
     user: dict = Depends(current_user),
 ) -> dict:
     try:
         task = await create_batch_task(
             user=user,
             images=images,
+            task_name=task_name,
             mode=mode,
             target_language=target_language,
             custom_prompt=custom_prompt,
@@ -117,6 +145,7 @@ async def create_batch_image(
             model=model,
             aspect_ratio=aspect_ratio,
             resolution=resolution,
+            admin_visible=admin_visible,
         )
         return {"task": task}
     except Exception as exc:
@@ -128,25 +157,31 @@ def list_tasks(
     page: int = Query(1, ge=1),
     page_size: int = Query(12, ge=1, le=100),
     task_type: str = "",
+    keyword: str = "",
     user_id: int | None = None,
     user: dict = Depends(current_user),
 ) -> dict:
+    response_cursor = _current_cursor()
     where, params = _task_filter(user)
     if task_type:
         where += " AND task_type = ?"
         params.append(task_type)
+    clean_keyword = keyword.strip()
+    if clean_keyword:
+        where += " AND task_name LIKE ?"
+        params.append(f"%{clean_keyword}%")
     if user_id and (user["role"] == "admin" or user.get("can_view_all")):
         where += " AND user_id = ?"
         params.append(user_id)
     offset = (page - 1) * page_size
     with connect() as conn:
-        total = conn.execute(f"SELECT COUNT(*) AS total FROM tasks WHERE {where}", params).fetchone()["total"]
+        total = conn.execute(f"SELECT COUNT(*) AS total FROM tasks t WHERE {where}", params).fetchone()["total"]
         rows = conn.execute(
             f"""
-            SELECT t.*, u.username AS owner_name
+            SELECT t.*, u.email AS owner_name
             FROM tasks t
             LEFT JOIN users u ON u.id = t.user_id
-            WHERE {where.replace('user_id', 't.user_id')}
+            WHERE {where}
             ORDER BY t.created_at DESC
             LIMIT ? OFFSET ?
             """,
@@ -185,7 +220,136 @@ def list_tasks(
                     current_items=[run_item_response(item) for item in run_rows],
                 )
             )
-    return {"items": items, "total": total, "page": page, "page_size": page_size}
+    return {"items": items, "total": total, "page": page, "page_size": page_size, "cursor": response_cursor}
+
+
+@router.put("/tasks/{task_id}/visibility")
+def update_task_visibility(task_id: str, payload: TaskVisibilityUpdate, user: dict = Depends(current_user)) -> dict:
+    with connect() as conn:
+        row = conn.execute(
+            """
+            SELECT t.*, u.email AS owner_name
+            FROM tasks t
+            LEFT JOIN users u ON u.id = t.user_id
+            WHERE t.id = ?
+            """,
+            (task_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="任务不存在。")
+        if row["user_id"] != user["id"]:
+            raise HTTPException(status_code=403, detail="没有权限访问。")
+        conn.execute(
+            "UPDATE tasks SET admin_visible = ?, updated_at = ? WHERE id = ?",
+            (1 if payload.admin_visible else 0, now_iso(), task_id),
+        )
+        updated = conn.execute(
+            """
+            SELECT t.*, u.email AS owner_name
+            FROM tasks t
+            LEFT JOIN users u ON u.id = t.user_id
+            WHERE t.id = ?
+            """,
+            (task_id,),
+        ).fetchone()
+    return {"task": task_response(updated)}
+
+
+@router.get("/tasks/changes")
+def list_task_changes(
+    cursor: str = "",
+    page: int = Query(1, ge=1),
+    page_size: int = Query(12, ge=1, le=100),
+    task_type: str = "",
+    keyword: str = "",
+    user_id: int | None = None,
+    user: dict = Depends(current_user),
+) -> dict:
+    next_cursor = _current_cursor()
+    where, params = _task_filter(user, "t")
+    if task_type:
+        where += " AND t.task_type = ?"
+        params.append(task_type)
+    clean_keyword = keyword.strip()
+    if clean_keyword:
+        where += " AND t.task_name LIKE ?"
+        params.append(f"%{clean_keyword}%")
+    if user_id and (user["role"] == "admin" or user.get("can_view_all")):
+        where += " AND t.user_id = ?"
+        params.append(user_id)
+    offset = (page - 1) * page_size
+    cursor = _normalize_cursor(cursor)
+    if cursor and next_cursor < cursor:
+        next_cursor = cursor
+    if not cursor:
+        return {"cursor": next_cursor, "tasks": [], "new_images": []}
+
+    with connect() as conn:
+        page_rows = conn.execute(
+            f"""
+            SELECT t.id
+            FROM tasks t
+            WHERE {where}
+            ORDER BY t.created_at DESC
+            LIMIT ? OFFSET ?
+            """,
+            [*params, page_size, offset],
+        ).fetchall()
+        task_ids = [row["id"] for row in page_rows]
+        if not task_ids:
+            return {"cursor": next_cursor, "tasks": [], "new_images": []}
+
+        placeholders = ",".join("?" for _ in task_ids)
+        task_rows = conn.execute(
+            f"""
+            SELECT t.*, u.email AS owner_name
+            FROM tasks t
+            LEFT JOIN users u ON u.id = t.user_id
+            WHERE t.id IN ({placeholders}) AND t.updated_at > ?
+            ORDER BY t.created_at DESC
+            """,
+            [*task_ids, cursor],
+        ).fetchall()
+        changed_items = []
+        for row in task_rows:
+            run_rows = conn.execute(
+                """
+                SELECT *
+                FROM task_run_items
+                WHERE task_id = ?
+                ORDER BY
+                    CASE WHEN status IN ('processing', 'retrying') THEN 0 ELSE 1 END,
+                    updated_at DESC,
+                    created_at ASC
+                LIMIT 6
+                """,
+                (row["id"],),
+            ).fetchall()
+            changed_items.append(
+                task_response_with_runtime(
+                    row,
+                    current_items=[run_item_response(item) for item in run_rows],
+                )
+            )
+        image_rows = conn.execute(
+            f"""
+            SELECT gi.*, g.task_id
+            FROM generated_images gi
+            JOIN generations g ON gi.generation_id = g.id
+            WHERE g.task_id IN ({placeholders}) AND gi.created_at > ?
+            ORDER BY gi.created_at ASC
+            """,
+            [*task_ids, cursor],
+        ).fetchall()
+
+    return {
+        "cursor": next_cursor,
+        "tasks": changed_items,
+        "new_images": [
+            {"task_id": row["task_id"], "image": generated_image_response(row)}
+            for row in image_rows
+        ],
+    }
 
 
 @router.get("/tasks/{task_id}")
@@ -193,7 +357,7 @@ def get_task_detail(task_id: str, user: dict = Depends(current_user)) -> dict:
     with connect() as conn:
         task_row = conn.execute(
             """
-            SELECT t.*, u.username AS owner_name
+            SELECT t.*, u.email AS owner_name
             FROM tasks t
             LEFT JOIN users u ON u.id = t.user_id
             WHERE t.id = ?
@@ -222,7 +386,10 @@ def stop_task(task_id: str, user: dict = Depends(current_user)) -> dict:
             raise HTTPException(status_code=403, detail="没有权限访问。")
         if row["status"] in {"completed", "failed", "partial", "stopped"}:
             return {"task": task_response(row)}
-        conn.execute("UPDATE tasks SET stop_requested = 1, status = 'stopping' WHERE id = ?", (task_id,))
+        conn.execute(
+            "UPDATE tasks SET stop_requested = 1, status = 'stopping', updated_at = ? WHERE id = ?",
+            (now_iso(), task_id),
+        )
         updated = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
     return {"task": task_response(updated)}
 
@@ -283,7 +450,16 @@ async def retry_task(task_id: str, user: dict = Depends(current_user)) -> dict:
                             (now_iso(), run_row["id"]),
                         )
         if not unfinished_ids:
-            conn.execute("UPDATE tasks SET status = 'completed', error_message = NULL, completed_at = COALESCE(completed_at, ?) WHERE id = ?", (now_iso(), task_id))
+            updated_at = now_iso()
+            conn.execute(
+                """
+                UPDATE tasks
+                SET status = 'completed', error_message = NULL,
+                    completed_at = COALESCE(completed_at, ?), updated_at = ?
+                WHERE id = ?
+                """,
+                (updated_at, updated_at, task_id),
+            )
             _refresh_task_runtime(conn, task_id)
             retry_row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
             return {"task": task_response(retry_row)}
@@ -296,10 +472,11 @@ async def retry_task(task_id: str, user: dict = Depends(current_user)) -> dict:
             """
             UPDATE tasks
             SET status = 'queued', error_message = NULL, failed_items = 0,
-                stop_requested = 0, active_workers = 0, started_at = NULL, completed_at = NULL
+                stop_requested = 0, active_workers = 0, started_at = NULL, completed_at = NULL,
+                updated_at = ?
             WHERE id = ?
             """,
-            (task_id,),
+            (now_iso(), task_id),
         )
         _refresh_task_runtime(conn, task_id)
         retry_row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
@@ -310,7 +487,7 @@ async def retry_task(task_id: str, user: dict = Depends(current_user)) -> dict:
 def _assert_generation_access(conn, generation_id: str, user: dict):
     row = conn.execute(
         """
-        SELECT g.*, t.user_id AS task_user_id
+        SELECT g.*, t.admin_visible AS admin_visible
         FROM generations g
         JOIN tasks t ON t.id = g.task_id
         WHERE g.id = ?
@@ -319,16 +496,16 @@ def _assert_generation_access(conn, generation_id: str, user: dict):
     ).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="图片不存在。")
-    if user["role"] != "admin" and not user.get("can_view_all") and row["task_user_id"] != user["id"]:
+    if not can_view_task(user, row):
         raise HTTPException(status_code=403, detail="没有权限访问。")
     return row
 
 
-def image_file_response(image_id: str, download: bool, user: dict) -> FileResponse:
+def _image_row_for_access(image_id: str, user: dict):
     with connect() as conn:
         row = conn.execute(
             """
-            SELECT gi.*, t.user_id AS task_user_id
+            SELECT gi.*, t.user_id AS user_id, t.admin_visible AS admin_visible
             FROM generated_images gi
             JOIN generations g ON g.id = gi.generation_id
             JOIN tasks t ON t.id = g.task_id
@@ -338,8 +515,13 @@ def image_file_response(image_id: str, download: bool, user: dict) -> FileRespon
         ).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="图片不存在。")
-    if user["role"] != "admin" and not user.get("can_view_all") and row["task_user_id"] != user["id"]:
+    if not can_view_task(user, row):
         raise HTTPException(status_code=403, detail="没有权限访问。")
+    return row
+
+
+def image_file_response(image_id: str, download: bool, user: dict) -> FileResponse:
+    row = _image_row_for_access(image_id, user)
     path = Path(row["storage_path"])
     if not path.exists() or OUTPUT_DIR not in path.resolve().parents:
         raise HTTPException(status_code=404, detail="图片不存在。")
@@ -411,6 +593,25 @@ def download_task_images(task_id: str, image_ids: str = "", user: dict = Depends
 @router.get("/images/{image_id}")
 def preview_image(image_id: str, user: dict = Depends(current_user)):
     return image_file_response(image_id, download=False, user=user)
+
+
+@router.get("/images/{image_id}/thumbnail")
+def thumbnail_image(image_id: str, user: dict = Depends(current_user)):
+    row = _image_row_for_access(image_id, user)
+    path = Path(row["storage_path"])
+    if not path.exists() or OUTPUT_DIR not in path.resolve().parents:
+        raise HTTPException(status_code=404, detail="图片不存在。")
+    try:
+        thumbnail_path = ensure_thumbnail(path)
+    except OSError as exc:
+        raise HTTPException(status_code=404, detail="图片不存在。") from exc
+    return FileResponse(
+        str(thumbnail_path),
+        filename=thumbnail_path.name,
+        media_type="image/webp",
+        content_disposition_type="inline",
+        headers={"Cache-Control": "public, max-age=2592000, immutable"},
+    )
 
 
 @router.get("/images/{image_id}/download")

@@ -11,6 +11,7 @@ import UserManageView from '../views/UserManageView.vue'
 import InviteManageView from '../views/InviteManageView.vue'
 import BatchImageView from '../views/BatchImageView.vue'
 import TitleWorkbenchView from '../views/TitleWorkbenchView.vue'
+import ProfileView from '../views/ProfileView.vue'
 import { api } from '../api/client'
 
 export const routes = [
@@ -67,10 +68,14 @@ export const routes = [
     component: TemplateManageView,
   },
   {
+    path: '/profile',
+    name: 'profile',
+    component: ProfileView,
+  },
+  {
     path: '/settings',
     name: 'api',
     component: ApiConfigView,
-    meta: { admin: true },
   },
   {
     path: '/users',

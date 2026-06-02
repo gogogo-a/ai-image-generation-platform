@@ -35,6 +35,17 @@ export const api = {
       body: JSON.stringify(payload),
     })
   },
+  getInviteInfo(code) {
+    const query = new URLSearchParams({ code })
+    return request(`/api/auth/invite?${query.toString()}`)
+  },
+  changePassword(payload) {
+    return request('/api/auth/me/password', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  },
   logout() {
     return request('/api/auth/logout', { method: 'POST' })
   },
@@ -110,6 +121,13 @@ export const api = {
     })
     return request(`/api/tasks?${query.toString()}`)
   },
+  listTaskChanges(params = {}) {
+    const query = new URLSearchParams()
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') query.set(key, value)
+    })
+    return request(`/api/tasks/changes?${query.toString()}`)
+  },
   getTask(id) {
     return request(`/api/tasks/${id}`)
   },
@@ -118,6 +136,13 @@ export const api = {
   },
   retryTask(id) {
     return request(`/api/tasks/${id}/retry`, { method: 'POST' })
+  },
+  updateTaskVisibility(id, payload) {
+    return request(`/api/tasks/${id}/visibility`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
   },
   listTemplates() {
     return request('/api/templates')

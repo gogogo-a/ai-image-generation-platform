@@ -6,7 +6,7 @@ import { api } from '../api/client'
 const showToast = inject('showToast')
 const route = useRoute()
 const loading = ref(false)
-const form = reactive({ username: 'admin', password: '123456' })
+const form = reactive({ email: '', password: '' })
 
 async function submit() {
   loading.value = true
@@ -28,11 +28,11 @@ async function submit() {
     <form class="auth-card" @submit.prevent="submit">
       <div class="section-heading">
         <h1>登录</h1>
-        <p>系统会根据账号权限自动进入对应后台</p>
+        <p>系统会根据邮箱权限自动进入对应后台</p>
       </div>
       <label>
-        <span>账号</span>
-        <input v-model="form.username" type="text" autocomplete="username" required />
+        <span>邮箱</span>
+        <input v-model="form.email" type="email" autocomplete="email" required />
       </label>
       <label>
         <span>密码</span>

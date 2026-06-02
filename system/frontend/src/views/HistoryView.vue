@@ -12,9 +12,13 @@ const isLoading = ref(false)
 const page = ref(1)
 const total = ref(0)
 const taskType = ref('')
+const keyword = ref('')
+const selectedUserId = ref('')
+const users = ref([])
 const nowTick = ref(Date.now())
 const notifiedFailures = new Set()
 let hasLoadedOnce = false
+let changeCursor = ''
 const pageSize = 12
 let timer = null
 let clockTimer = null
@@ -22,6 +26,14 @@ let clockTimer = null
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
 const pagedItems = computed(() => items.value)
 const listRuntime = computed(() => runtimeListSummary(items.value))
+const currentUser = computed(() => {
+  try {
+    return JSON.parse(localStorage.getItem('auth_user') || 'null')
+  } catch {
+    return null
+  }
+})
+const isAdmin = computed(() => currentUser.value?.role === 'admin' || currentUser.value?.can_view_all)
 
 function statusText(status) {
   const map = {
@@ -92,8 +104,35 @@ function previewImages(item) {
   return item.preview_images || []
 }
 
+function previewSource(image) {
+  return assetUrl(image.thumbnail_url || image.preview_url)
+}
+
 function taskRuntime(item) {
   return taskCardRuntimeSummary(item)
+}
+
+function taskTitle(item) {
+  return item.task_name || item.template_name
+}
+
+function hasActiveTasks() {
+  return items.value.some((item) => ['queued', 'running', 'stopping'].includes(item.status))
+}
+
+function applyFilters() {
+  page.value = 1
+  loadItems()
+}
+
+async function loadUsers() {
+  if (!isAdmin.value) return
+  try {
+    const data = await api.listUsers({ page: 1, page_size: 100 })
+    users.value = data.items || []
+  } catch (error) {
+    showToast(error.message, 'error')
+  }
 }
 
 function notifyTaskFailures(nextItems) {
@@ -126,15 +165,86 @@ function nextPage() {
 async function loadItems(silent = false) {
   if (!silent) isLoading.value = true
   try {
-    const data = await api.listTasksPage({ page: page.value, page_size: pageSize, task_type: taskType.value })
+    const data = await api.listTasksPage({
+      page: page.value,
+      page_size: pageSize,
+      task_type: taskType.value,
+      keyword: keyword.value.trim(),
+      user_id: selectedUserId.value,
+    })
     items.value = data.items || []
     total.value = data.total || items.value.length
+    changeCursor = data.cursor || new Date().toISOString()
     notifyTaskFailures(items.value)
     if (page.value > totalPages.value) page.value = totalPages.value
   } catch (error) {
     if (!silent) showToast(error.message, 'error')
   } finally {
     isLoading.value = false
+  }
+}
+
+function mergeTaskChanges(changedTasks = []) {
+  if (!changedTasks.length) return
+  const byId = new Map(changedTasks.map((item) => [item.id, item]))
+  items.value = items.value.map((item) => {
+    const changed = byId.get(item.id)
+    if (!changed) return item
+    return {
+      ...item,
+      ...changed,
+      preview_images: item.preview_images || [],
+      runtime: {
+        ...(item.runtime || {}),
+        ...(changed.runtime || {}),
+      },
+    }
+  })
+  notifyTaskFailures(items.value)
+}
+
+function mergeNewImages(newImages = []) {
+  if (!newImages.length) return
+  const grouped = new Map()
+  for (const entry of newImages) {
+    if (!entry.task_id || !entry.image) continue
+    if (!grouped.has(entry.task_id)) grouped.set(entry.task_id, [])
+    grouped.get(entry.task_id).push(entry.image)
+  }
+  if (!grouped.size) return
+  items.value = items.value.map((item) => {
+    const nextImages = grouped.get(item.id)
+    if (!nextImages) return item
+    const existing = item.preview_images || []
+    const merged = [...nextImages, ...existing]
+    const seen = new Set()
+    return {
+      ...item,
+      preview_images: merged.filter((image) => {
+        if (seen.has(image.id)) return false
+        seen.add(image.id)
+        return true
+      }).slice(0, 4),
+    }
+  })
+}
+
+async function refreshChanges() {
+  if (!changeCursor || !hasActiveTasks()) return
+  try {
+    const data = await api.listTaskChanges({
+      cursor: changeCursor,
+      page: page.value,
+      page_size: pageSize,
+      task_type: taskType.value,
+      keyword: keyword.value.trim(),
+      user_id: selectedUserId.value,
+    })
+    changeCursor = data.cursor || changeCursor
+    mergeTaskChanges(data.tasks || [])
+    mergeNewImages(data.new_images || [])
+  } catch (error) {
+    showToast(error.message, 'error')
   }
 }
 
@@ -162,9 +272,23 @@ async function retryTask(item) {
   }
 }
 
+async function updateVisibility(item, value) {
+  const previous = item.admin_visible
+  item.admin_visible = value
+  try {
+    const data = await api.updateTaskVisibility(item.id, { admin_visible: value })
+    item.admin_visible = Boolean(data.task?.admin_visible)
+    showToast(value ? '管理员已可查看。' : '已关闭管理员查看。')
+  } catch (error) {
+    item.admin_visible = previous
+    showToast(error.message, 'error')
+  }
+}
+
 onMounted(() => {
+  loadUsers()
   loadItems()
-  timer = setInterval(() => loadItems(true), 3000)
+  timer = setInterval(() => refreshChanges(), 3000)
   clockTimer = setInterval(() => {
     nowTick.value = Date.now()
   }, 1000)
@@ -182,21 +306,38 @@ onBeforeUnmount(() => {
       <div>
         <h1>任务列表</h1>
       </div>
-      <button type="button" class="secondary-action" @click="loadItems">
+      <button type="button" class="secondary-action" @click="loadItems(false)">
         <RefreshCw :class="{ spin: isLoading }" :size="16" aria-hidden="true" />
         <span>刷新</span>
       </button>
     </header>
 
     <section class="control-panel">
+      <label class="select-field history-search-field">
+        <span>任务名称</span>
+        <input v-model="keyword" type="search" autocomplete="off" placeholder="输入任务名称搜索" @keyup.enter="applyFilters" />
+      </label>
+
       <label class="select-field compact-select">
         <span>任务类型</span>
-        <select v-model="taskType" @change="page = 1; loadItems()">
+        <select v-model="taskType" @change="applyFilters">
           <option value="">全部任务</option>
           <option value="image">图片生成</option>
           <option value="batch_image">批量改图</option>
         </select>
       </label>
+
+      <label v-if="isAdmin" class="select-field compact-select">
+        <span>用户</span>
+        <select v-model="selectedUserId" @change="applyFilters">
+          <option value="">全部用户</option>
+          <option v-for="item in users" :key="item.id" :value="item.id">{{ item.email }}</option>
+        </select>
+      </label>
+
+      <button type="button" class="secondary-action compact" @click="applyFilters">
+        <span>搜索</span>
+      </button>
     </section>
     <section v-if="listRuntime.visible" class="runtime-panel list-runtime">
       <div class="runtime-tags">
@@ -210,8 +351,8 @@ onBeforeUnmount(() => {
         <article v-for="item in pagedItems" :key="item.id" class="history-card task-card">
           <div class="history-main">
             <div>
-              <h2>{{ item.template_name }}</h2>
-              <p>{{ item.owner_name ? `${item.owner_name} · ` : '' }}{{ item.total_items }} 组输入 · 共 {{ item.total_images }} 张 · {{ item.aspect_ratio }} · {{ item.resolution }}px</p>
+              <h2>{{ taskTitle(item) }}</h2>
+              <p>{{ item.owner_name ? `${item.owner_name} · ` : '' }}{{ item.template_name }} · {{ item.total_items }} 组输入 · 共 {{ item.total_images }} 张 · {{ item.aspect_ratio }} · {{ item.resolution }}px</p>
             </div>
             <span class="status-pill" :class="statusClass(item.status)">
               {{ statusText(item.status) }}
@@ -224,6 +365,14 @@ onBeforeUnmount(() => {
           <p class="task-meta">
             已完成 {{ item.completed_images }} / {{ item.total_images }} 张 · {{ elapsedLabel(item) }}
           </p>
+          <label v-if="!isAdmin" class="switch-row task-visibility-row">
+            <input
+              :checked="item.admin_visible"
+              type="checkbox"
+              @change="updateVisibility(item, $event.target.checked)"
+            />
+            <span>允许管理员查看</span>
+          </label>
           <div v-if="hasRuntime(item) && (taskRuntime(item).parts.length || taskRuntime(item).currentText)" class="runtime-panel compact-runtime">
             <div class="runtime-tags">
               <span v-for="part in taskRuntime(item).parts" :key="part">{{ part }}</span>
@@ -239,7 +388,7 @@ onBeforeUnmount(() => {
               class="task-preview-thumb"
               @click="openTask(item.id)"
             >
-              <img :src="assetUrl(image.preview_url)" :alt="image.filename" />
+              <img :src="previewSource(image)" :alt="image.filename" loading="lazy" decoding="async" />
             </button>
             <button
               v-if="!previewImages(item).length"

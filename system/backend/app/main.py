@@ -54,10 +54,11 @@ def startup() -> None:
             SET status = 'failed',
                 error_message = '任务已中断，请点击重试。',
                 active_workers = 0,
-                completed_at = ?
+                completed_at = ?,
+                updated_at = ?
             WHERE status IN ('queued', 'running', 'stopping')
             """,
-            (interrupted_at,),
+            (interrupted_at, interrupted_at),
         )
         conn.execute(
             """

@@ -1,232 +1,179 @@
 # NEXT_AGENT_HANDOFF
 
-## 当前状态
+## 项目状态
 
 项目路径：`/Users/haogeng/Desktop/接单/240-图片生成模型`
 
 这是一个 FastAPI 后端 + Vue/Vite 前端项目：
 
 - 后端源码：`system/backend/app`
-- 前端源码：`/Users/haogeng/Desktop/接单/240-图片生成模型/system/frontend`
-- 本地开发使用 `system/frontend` 的热重启服务，不到部署阶段不要构建打包
-- 前端构建命令只在部署或明确需要检查生产包时使用：在 `system/frontend` 下执行 `npm run build`
-- 后端基础语法检查：在项目根目录执行 `python -m compileall system/backend/app`
+- 前端源码：`system/frontend`
+- 静态前端产物：`system/backend/public`
+- 后端虚拟环境：`system/backend/.venv`
+- 服务器数据库底稿：根目录 `app.sqlite3`
+- 发布用迁移数据库：`release_db/app.sqlite3`
+- Linux 部署包：`图片生成模型-linux-deploy.zip`
 
-当前工作区存在未提交改动。下一个 agent 不要随意回退这些改动，尤其不要回退不属于当前任务的文件。
+用户要求：
 
-当前 `git status --short` 里包含：
+- 不要有 debug 语句。
+- 用户可见文案不要写接口、技术实现、修改说明等面向程序员的内容。
+- 登录页不要预填或展示管理员账号密码。
+- 上传服务器的数据库要以根目录 `app.sqlite3` 为底稿，保留服务器历史数据，并补齐最新结构。
+- 服务器库里的密钥和历史任务记录都归属 `admin@local`。
 
-- 已修改：`system/backend/app/controllers/admin_controller.py`
-- 已修改：`system/backend/app/services/serializers.py`
-- 已修改：`system/backend/app/task_runner.py`
-- 已修改：`system/frontend/src/views/GenerateView.vue`
-- 已修改：`system/frontend/src/views/BatchImageView.vue`
-- 已修改：`system/frontend/src/views/TitleWorkbenchView.vue`
-- 已修改：`system/frontend/src/views/DashboardView.vue`
-- 已修改：`system/frontend/src/styles.css`
-- 已修改：`system/frontend/src/utils/taskRuntime.js`
-- 已修改/删除/新增：`system/backend/public/index.html` 和 `system/backend/public/assets/*` 构建产物
+## 当前主要逻辑
 
-## 当前目标
+### 账号、邀请和密码
 
-用户最近的需求是：
+- 用户身份已经改为邮箱，不再使用独立账号名。
+- 默认管理员为 `admin@local / 123456`。
+- 登录页输入框为空，只输入邮箱和密码。
+- 邀请码绑定邮箱，注册页通过邀请码读取邮箱，用户只填写密码和确认密码。
+- 邀请码只能使用一次，使用后记录 `used_by` 和 `used_at`。
+- 已使用邀请不能删除。
+- 个人信息页 `/profile` 支持修改密码。
+- 管理端用户管理支持重置用户密码。
 
-1. 作品记录重试时使用任务上次使用的 API 和模型。
-2. 生图、批量生图、标题生成分别记住自己的 API 选择，下次进入对应功能不需要重新选择。
-3. 生图和批量生图要兼容旧浏览器缓存 `selected_api_channel`、`selected_image_model_{channelId}`。
-4. 不新增 debug 语句，不在用户界面增加“用了什么接口/改了什么”的技术说明文案。
+### API 配置
 
-## 已完成内容
+- API 配置按用户隔离。
+- 每个用户只看到和使用自己的 API 配置。
+- 旧数据库中没有 `user_id` 的 API 配置会迁移到 `admin@local`。
+- 生图、批量改图、标题生成分别使用独立的前端缓存键，互不覆盖。
+- 历史任务重试使用原任务的 `channel_id`，不会自动切换到当前默认 API。
 
-### API 选择独立缓存
+### 模板
 
-已在 `system/frontend/src/views/GenerateView.vue` 完成：
+- 图片风格模板按用户隔离。
+- 旧数据库中没有 `user_id` 的图片模板会迁移到 `admin@local`。
+- 新用户图片模板初始为空。
+- 图片生成只能使用当前用户自己的图片模板。
+- 标题模板保留系统标题模板 + 用户自有模板逻辑。
 
-- 新缓存键：`selected_generate_api_channel`
-- 新模型缓存键：`selected_generate_image_model_{channelId}`
-- 兼容旧缓存：`selected_api_channel`、`selected_image_model_{channelId}`
-- 初始选择顺序：生图缓存 -> 旧缓存 -> 当前默认 API -> API 列表第一个
-- 用户切换 API 或模型后写入生图自己的缓存
-- 创建任务时再次确认写入缓存
+### 历史列表和图片加载
 
-已在 `system/frontend/src/views/BatchImageView.vue` 完成：
+- 历史列表使用 `thumbnail_url || preview_url`。
+- 图片标签使用 `loading="lazy"` 和 `decoding="async"`。
+- 后端新增缩略图目录，缩略图不存在时按需生成并缓存。
+- 新生成图片保存时同步生成缩略图。
+- 新增 `GET /api/images/{image_id}/thumbnail`。
+- `/api/tasks` 首次加载返回完整分页数据和 `cursor`。
+- 新增 `/api/tasks/changes`，轮询时只返回变更任务和新增图片。
+- 当前页没有运行中任务时不继续高频轮询。
 
-- 新缓存键：`selected_batch_image_api_channel`
-- 新模型缓存键：`selected_batch_image_model_{channelId}`
-- 兼容旧缓存：`selected_api_channel`、`selected_image_model_{channelId}`
-- 初始选择顺序：批量生图缓存 -> 旧缓存 -> 当前默认 API -> API 列表第一个
-- 用户切换 API 或模型后写入批量生图自己的缓存
-- 创建任务时再次确认写入缓存
+### 权限和可见性
 
-已在 `system/frontend/src/views/TitleWorkbenchView.vue` 完成：
+- 普通用户只能看自己的任务、图片、模板、API 配置、标题会话。
+- 管理员可以通过用户筛选查看任务。
+- 任务支持 `admin_visible`，用户可决定管理员是否能查看。
+- 详情页和缩略图接口沿用任务可见性校验。
 
-- 保留原缓存键：`selected_title_api_channel`
-- 保留原模型缓存键：`selected_title_text_model`
-- 补齐初始选择顺序：当前已选值 -> 标题缓存 -> 当前默认 API -> API 列表第一个
-- 发送标题消息前再次确认写入标题缓存
-- `loadBase()` 刷新后优先保留当前页面已选 API
+### 报表和标题生成
 
-### 重试使用原任务 API
+- 报表支持任务类型筛选。
+- 报表增加平均单图用时、样本数、按用户和日期的平均用时。
+- 标题生成会话、消息、标题模板按用户隔离。
+- 标题生成使用当前用户自己的文本模型配置。
 
-后端运行器 `system/backend/app/task_runner.py` 当前逻辑是：
+## 数据库迁移和发布库
 
-- `run_task()` 使用 `tasks.channel_id` 查询 `api_channels`
-- 如果原 API 配置不存在，任务失败并提示 `API 配置不可用，请重新选择配置。`
-- `_process_generation()` 使用每条 `generations.model` 覆盖通道默认模型
-- 没有自动切换到当前默认 API
+根目录 `app.sqlite3` 是服务器数据库底稿，不能删除，也不要提交到 git。
 
-这满足“重试使用上次 API 和模型，不自动换 API”的需求。
+发布库生成方式：
 
-### 任务响应补充 channel_id
+1. 复制根目录 `app.sqlite3` 到 `release_db/app.sqlite3`。
+2. 使用当前后端 `init_db()` 对副本补齐表和字段。
+3. 不导入本地 `system/backend/data/app.sqlite3`。
+4. 不复制本地 `.env` 或 `secret.key`。
+5. 部署包中包含 `system/backend/data/app.sqlite3`，该文件来自 `release_db/app.sqlite3`。
 
-已在 `system/backend/app/services/serializers.py` 的 `task_response()` 中返回：
+当前发布库核对结果：
 
-- `channel_id`
+- `admin@local` 存在，角色为 `admin`，`is_active = 1`，`can_view_all = 1`。
+- `123456` 使用当前后端密码校验通过。
+- `users = 1`
+- `api_channels = 2`
+- `tasks = 8`
+- `generations = 8`
+- `generated_images = 160`
+- `style_templates = 4`
+- `title_templates = 4`
+- 两条 `api_channels.user_id` 都是 `admin@local`。
+- 所有 `tasks.user_id` 都是 `admin@local`。
+- 所有 `generations.user_id` 都是 `admin@local`。
+- `PRAGMA integrity_check` 返回 `ok`。
 
-这方便后续前端或排查确认任务原始 API。
+## 部署包规则
 
-## 工作区里其它已存在改动
+部署包名：`图片生成模型-linux-deploy.zip`
 
-这些改动不全是本次 API 缓存需求的一部分。下一个 agent 需要先确认它们是否要保留。
+包含：
 
-### 数据报表相关
+- `system/backend`
+- `system/backend/public`
+- `system/backend/data/app.sqlite3`
+- `system/start_linux.sh`
 
-`system/backend/app/controllers/admin_controller.py` 当前增加了：
+排除：
 
-- 报表 `task_type` 参数校验，只允许空值、`image`、`batch_image`
-- 空任务类型时只统计 `image` 和 `batch_image`
-- 单图平均用时统计：`avg_image_seconds`
-- 用时样本数：`duration_item_count`
-- 按账号统计平均用时：`duration_by_user`
+- `system/backend/storage`
+- `system/backend/.env`
+- `system/backend/.venv`
+- `system/backend/runtime`
+- `system/backend/data/secret.key`
+- `system/python-linux`
+- 测试缓存、`__pycache__`、`.DS_Store`
 
-`system/frontend/src/views/DashboardView.vue` 当前增加了：
+注意：
 
-- 任务类型筛选
-- 单图平均用时和统计样本数指标
-- 账号平均用时表
+- 部署包会带新的 `app.sqlite3`，用于服务器替换数据库。
+- 部署包不带 `storage`，服务器图片文件仍依赖服务器原有 `backend/storage`。
+- 如果服务器当前 `secret.key` 与这份服务器库匹配，原有 API Key 可继续解密。
 
-`system/frontend/src/styles.css` 当前增加了：
+## 验证命令
 
-- 报表筛选布局调整
-- 平均用时表样式
-- runtime 面板样式
-
-### 任务运行展示相关
-
-`system/frontend/src/utils/taskRuntime.js` 当前移除了运行项文案里的 `处理位 {active_slot}`。
-
-`system/backend/app/task_runner.py` 当前还包含：
-
-- 批量任务跳过已完成 generation
-- 没有剩余 generation 时直接完成任务
-- 启动任务时按剩余图片数重置 runtime 并发状态
-
-这些看起来和运行状态展示、重试剩余图片相关，但下个 agent 应该再次核对是否属于用户期望范围。
-
-### 构建产物
-
-`system/backend/public/index.html` 和 `system/backend/public/assets/*` 当前是脏的：
-
-- 有多个旧 asset 被删除
-- 有新的 asset 文件未跟踪
-- 这可能来自之前的构建或发布打包
-
-下个 agent 如果要提交代码，需要决定是否一并提交这些构建产物。不要在未确认前清理或回退。
-
-## 未完成内容
-
-1. 尚未做浏览器端人工验证。
-2. 尚未创建自动化测试覆盖 localStorage 缓存选择顺序。
-3. 尚未通过真实 API 创建任务验证重试链路。
-4. 尚未确认构建产物是否需要纳入提交。
-5. 尚未提交 git commit。
-
-## 注意事项
-
-- 用户明确要求不要有任何 debug 语句。
-- 用户明确要求不要在用户可见文案里写“这里用了某接口”“这里新修改了什么”之类面向程序员的说明。
-- 不要回退已有脏文件，除非用户明确要求。
-- 生图、批量生图、标题生成的缓存必须互不覆盖。
-- 生图和批量生图仍要兼容旧缓存，避免老用户第一次打开页面时丢失已选 API。
-- 作品记录重试不能 fallback 到当前默认 API，否则会违背“用上次使用的 API”。
-- 具体前端代码和本地开发目录是 `/Users/haogeng/Desktop/接单/240-图片生成模型/system/frontend`。
-- 本地开发用 `system/frontend` 的热重启服务验证；不到部署阶段不要运行构建打包，避免改动 `system/backend/public` 构建产物。
-
-## 验证步骤
-
-已经执行并通过：
+后端编译：
 
 ```bash
-cd /Users/haogeng/Desktop/接单/240-图片生成模型/system/frontend
+system/backend/.venv/bin/python -m compileall system/backend/app
+```
+
+后端测试：
+
+```bash
+system/backend/.venv/bin/python -m pytest system/backend/tests
+```
+
+前端构建：
+
+```bash
+cd system/frontend
 npm run build
 ```
 
-结果：
-
-- 构建成功
-- Vite 只提示 chunk 体积超过 500 kB，不是失败
-
-已经执行并通过：
+包内数据库检查示例：
 
 ```bash
-cd /Users/haogeng/Desktop/接单/240-图片生成模型
-python -m compileall system/backend/app
+sqlite3 release_db/app.sqlite3 "PRAGMA integrity_check;"
+sqlite3 release_db/app.sqlite3 "SELECT id,email,role,is_active,can_view_all FROM users WHERE email='admin@local';"
+sqlite3 release_db/app.sqlite3 "SELECT 'api_channels_non_admin', COUNT(*) FROM api_channels WHERE user_id != (SELECT id FROM users WHERE email='admin@local') OR user_id IS NULL;"
 ```
 
-结果：
-
-- 后端 Python 文件编译通过
-
-建议下一个 agent 继续做：
+前端登录敏感文案检查：
 
 ```bash
-cd /Users/haogeng/Desktop/接单/240-图片生成模型
-git diff -- system/frontend/src/views/GenerateView.vue system/frontend/src/views/BatchImageView.vue system/frontend/src/views/TitleWorkbenchView.vue system/backend/app/services/serializers.py
+rg -n 'admin@local|123456|管理员账号|管理员密码|auth-hint|username:\s*["'\'']admin|password:\s*["'\'']123456' system/frontend/src system/frontend/dist system/backend/public || true
 ```
 
-检查 API 缓存和 `channel_id` 返回是否仍符合需求。
+## 临时文件
 
-如需人工验证前端，使用本地热重启服务：
+这些文件和目录只用于服务器数据迁移和打包，已加入 `.gitignore`：
 
-```bash
-cd /Users/haogeng/Desktop/接单/240-图片生成模型/system/frontend
-npm run dev
-```
+- `app.sqlite3`
+- `release_db/`
+- `zip_check/`
+- `linux_release/`
+- `图片生成模型-linux-deploy.zip`
 
-然后在浏览器验证：
-
-1. 生图页选择 API A。
-2. 批量生图页选择 API B。
-3. 返回生图页，确认仍是 API A。
-4. 刷新批量生图页，确认仍是 API B。
-5. 标题生成选择 API C 并刷新，确认仍是 API C。
-6. 标题生成的 API C 不影响生图和批量生图。
-
-如需真实验证重试：
-
-1. 创建一个生图或批量生图任务。
-2. 记录任务响应中的 `channel_id` 和 `model`。
-3. 从作品记录点击重试。
-4. 确认后端任务仍使用原 `tasks.channel_id` 和 `generations.model`。
-5. 如果删除原 API 配置后重试，应失败并提示 API 配置不可用，不应切到默认 API。
-
-## 下一个 agent 如何继续
-
-1. 先运行 `git status --short`，确认工作区脏文件是否仍与本交接一致。
-2. 不要回退用户已有改动；只在明确需要时修改目标文件。
-3. 如果目标是继续完善 API 缓存，优先检查：
-   - `system/frontend/src/views/GenerateView.vue`
-   - `system/frontend/src/views/BatchImageView.vue`
-   - `system/frontend/src/views/TitleWorkbenchView.vue`
-   - `system/backend/app/services/serializers.py`
-   - `system/backend/app/task_runner.py`
-4. 如果目标是做报表/平均用时相关后续，优先检查：
-   - `system/backend/app/controllers/admin_controller.py`
-   - `system/frontend/src/views/DashboardView.vue`
-   - `system/frontend/src/styles.css`
-5. 如果要提交，先和用户确认是否包含 `system/backend/public` 构建产物。
-6. 本地前端验证优先使用 `system/frontend` 热重启服务，不到部署阶段不要构建打包。
-7. 最后至少重新执行：
-   - `python -m compileall system/backend/app`
-   - 如需前端人工验证：`cd /Users/haogeng/Desktop/接单/240-图片生成模型/system/frontend && npm run dev`
-   - 只有部署或明确需要生产包验证时才执行：`npm run build`
+不要把服务器数据库、发布库、解包校验目录提交到 git。

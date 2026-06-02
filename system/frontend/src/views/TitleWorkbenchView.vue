@@ -1,7 +1,7 @@
 <script setup>
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
-import { Bot, ChevronDown, KeyRound, MessageSquareText, Pencil, Plus, Send, Trash2 } from 'lucide-vue-next'
+import { Bot, ChevronDown, KeyRound, Layers, MessageSquareText, Pencil, Plus, Send, Trash2 } from 'lucide-vue-next'
 import { computed, inject, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { api, streamTitleMessage } from '../api/client'
 
@@ -13,10 +13,12 @@ const DRAFT_KEY = 'title_chat_settings'
 const CHANNEL_KEY = 'selected_title_api_channel'
 const MODEL_KEY = 'selected_title_text_model'
 const MODE_KEY = 'selected_title_thinking_mode'
+const TEMPLATE_KEY = 'selected_title_template'
 
 const conversations = ref([])
 const messages = ref([])
 const channels = ref([])
+const titleTemplates = ref([])
 const activeId = ref('')
 const messageInput = ref('')
 const streaming = ref(false)
@@ -25,6 +27,7 @@ const editingTitle = ref('')
 const messageListRef = ref(null)
 const expandedReasoning = ref({})
 const channelId = ref('')
+const selectedTemplate = ref('')
 const baseLoaded = ref(false)
 
 const modeOptions = [
@@ -54,6 +57,7 @@ const textModelOptions = computed(() => {
   return models.length ? models : (channel.text_model ? [channel.text_model] : [])
 })
 const canSend = computed(() => Boolean(channelId.value && draft.text_model && textModelOptions.value.length))
+const activeTitleTemplates = computed(() => titleTemplates.value.filter((item) => item.is_active))
 
 function clean(value) {
   return String(value || '').trim()
@@ -66,9 +70,11 @@ function restoreDraft() {
     const savedMode = localStorage.getItem(MODE_KEY) || saved.thinking_mode || 'instant'
     draft.text_model = savedModel
     draft.thinking_mode = modeOptions.some((item) => item.value === savedMode) ? savedMode : 'instant'
+    selectedTemplate.value = localStorage.getItem(TEMPLATE_KEY) || saved.template_key || ''
   } catch {
     draft.text_model = 'gpt-5.5'
     draft.thinking_mode = 'instant'
+    selectedTemplate.value = ''
   }
 }
 
@@ -101,6 +107,7 @@ function persistTitleSelection() {
   localStorage.setItem(DRAFT_KEY, JSON.stringify(draft))
   localStorage.setItem(MODEL_KEY, draft.text_model || '')
   localStorage.setItem(MODE_KEY, draft.thinking_mode || 'instant')
+  localStorage.setItem(TEMPLATE_KEY, selectedTemplate.value || '')
 }
 
 function conversationTitle(text = '') {
@@ -133,12 +140,17 @@ async function scrollToBottom() {
 
 async function loadBase() {
   try {
-    const [conversationData, channelData] = await Promise.all([
+    const [conversationData, channelData, templateData] = await Promise.all([
       api.listTitleConversations(),
       api.listApiKeys(),
+      api.listTitleTemplates(),
     ])
     conversations.value = conversationData.items || []
     channels.value = channelData.items || []
+    titleTemplates.value = templateData.items || []
+    if (selectedTemplate.value && !titleTemplates.value.some((item) => item.key === selectedTemplate.value && item.is_active)) {
+      selectedTemplate.value = ''
+    }
     const activeChannel = channels.value.find((item) => item.is_active)
     channelId.value = chooseChannel(activeChannel?.id)
     syncTextModel()
@@ -245,6 +257,7 @@ async function send() {
   try {
     await streamTitleMessage(conversationId, {
       content,
+      template_key: selectedTemplate.value || null,
       text_model: draft.text_model,
       thinking_mode: draft.thinking_mode,
       channel_id: Number(channelId.value),
@@ -284,6 +297,10 @@ watch(draft, () => {
 watch(channelId, (value) => {
   syncTextModel()
   if (value && baseLoaded.value) persistTitleSelection()
+})
+
+watch(selectedTemplate, () => {
+  if (baseLoaded.value) persistTitleSelection()
 })
 
 onMounted(async () => {
@@ -361,6 +378,15 @@ onMounted(async () => {
             <select v-model="draft.text_model" :disabled="!textModelOptions.length">
               <option v-if="!textModelOptions.length" value="">暂无文本模型</option>
               <option v-for="item in textModelOptions" :key="item" :value="item">{{ item }}</option>
+            </select>
+          </label>
+          <label class="title-chat-model-field">
+            <Layers :size="17" aria-hidden="true" />
+            <select v-model="selectedTemplate">
+              <option value="">不使用模板</option>
+              <option v-for="item in activeTitleTemplates" :key="item.key" :value="item.key">
+                {{ item.name }}
+              </option>
             </select>
           </label>
           <div class="title-mode-toggle" role="group" aria-label="响应模式">

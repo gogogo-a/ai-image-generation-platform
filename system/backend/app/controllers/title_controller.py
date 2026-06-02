@@ -52,7 +52,9 @@ def template_response(row) -> dict:
         "key": row["key"],
         "user_id": row["user_id"],
         "name": row["name"],
+        "description": row["description"] if "description" in row.keys() else "",
         "prompt": row["prompt"],
+        "template_type": row["template_type"] if "template_type" in row.keys() else "title",
         "is_system": bool(row["is_system"]),
         "is_active": bool(row["is_active"]),
         "created_at": row["created_at"],
@@ -100,7 +102,7 @@ def _can_manage_template(row, user: dict) -> bool:
 
 
 def _template(conn, template_key: str, user: dict, active_only: bool = False):
-    filters = ["key = ?"]
+    filters = ["key = ?", "template_type = 'title'"]
     params: list = [template_key]
     if active_only:
         filters.append("is_active = 1")
@@ -111,12 +113,6 @@ def _template(conn, template_key: str, user: dict, active_only: bool = False):
     if not row:
         raise HTTPException(status_code=404, detail="模板不存在。")
     return row
-
-
-def _append_field(lines: list[str], label: str, value: str) -> None:
-    cleaned = (value or "").strip()
-    if cleaned:
-        lines.append(f"{label}：{cleaned}")
 
 
 def _has_title_input(payload: TitleMessageCreate) -> bool:
@@ -137,57 +133,32 @@ def _has_title_input(payload: TitleMessageCreate) -> bool:
 def build_title_request(payload: TitleMessageCreate) -> str:
     if not _has_title_input(payload):
         raise HTTPException(status_code=400, detail="请输入要发送的内容。")
-    has_structured_input = any(
-        (value or "").strip()
+    return "\n".join(
+        value.strip()
         for value in [
             payload.product_name,
             payload.keywords,
             payload.selling_points,
             payload.specs,
             payload.target_audience,
+            payload.content,
             payload.custom_template,
         ]
+        if value.strip()
     )
-    if not has_structured_input:
-        return payload.content.strip()
-    lines = ["请根据以下商品信息处理本次请求。"]
-    _append_field(lines, "商品名称", payload.product_name)
-    _append_field(lines, "目标平台", payload.platform)
-    _append_field(lines, "输出语言", payload.language)
-    lines.append(f"标题数量：{payload.title_count} 个")
-    _append_field(lines, "核心关键词", payload.keywords)
-    _append_field(lines, "产品卖点", payload.selling_points)
-    _append_field(lines, "规格参数", payload.specs)
-    _append_field(lines, "目标人群或使用场景", payload.target_audience)
-    _append_field(lines, "补充要求", payload.content)
-    _append_field(lines, "自定义标题模板", payload.custom_template)
-    return "\n".join(lines)
 
 
 def build_system_prompt(template_prompt: str | None, payload: TitleMessageCreate) -> str:
-    parts = [
-        "你是电商产品标题与文案助手。请结合当前对话上下文回答用户，保留同一对话里的商品信息和用户偏好。",
-        "用户要求生成标题时，请严格围绕用户提供的商品信息，不要编造不存在的品牌、认证、材质、规格或功能。",
-        f"默认输出语言：{payload.language or '中文'}。默认标题数量：{payload.title_count} 个。",
-        "需要生成多个标题时，使用 Markdown 编号列表输出，标题之间不要重复；普通追问按对话方式回答。",
-    ]
-    if payload.thinking_mode == "thinking":
-        parts.append("当前为思考模式，请更完整地分析用户意图、商品定位和标题取舍后再输出。")
-    if template_prompt:
-        parts.append(template_prompt.strip())
-    custom_template = payload.custom_template.strip()
-    if custom_template:
-        parts.append(f"用户自定义标题模板要求：\n{custom_template}")
-    return "\n\n".join(parts)
+    return (template_prompt or "").strip()
 
 
 @router.get("/templates")
 def list_templates(user: dict = Depends(current_user)):
     if user["role"] == "admin":
-        where = "1 = 1"
+        where = "template_type = 'title'"
         params: list = []
     else:
-        where = "is_system = 1 OR user_id = ?"
+        where = "template_type = 'title' AND (is_system = 1 OR user_id = ?)"
         params = [user["id"]]
     with connect() as conn:
         rows = conn.execute(
@@ -204,10 +175,20 @@ def create_template(payload: TitleTemplateCreate, user: dict = Depends(current_u
     with connect() as conn:
         conn.execute(
             """
-            INSERT INTO title_templates (key, user_id, name, prompt, is_system, is_active, created_at, updated_at)
-            VALUES (?, ?, ?, ?, 0, ?, ?, ?)
+            INSERT INTO title_templates
+                (key, user_id, name, description, prompt, is_system, is_active, template_type, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, 0, ?, 'title', ?, ?)
             """,
-            (key, user["id"], payload.name.strip(), payload.prompt.strip(), 1 if payload.is_active else 0, created_at, created_at),
+            (
+                key,
+                user["id"],
+                payload.name.strip(),
+                payload.description.strip(),
+                payload.prompt.strip(),
+                1 if payload.is_active else 0,
+                created_at,
+                created_at,
+            ),
         )
         row = conn.execute("SELECT * FROM title_templates WHERE key = ?", (key,)).fetchone()
     return {"item": template_response(row)}
@@ -220,6 +201,9 @@ def update_template(template_key: str, payload: TitleTemplateUpdate, user: dict 
     if payload.name is not None:
         fields.append("name = ?")
         values.append(payload.name.strip())
+    if payload.description is not None:
+        fields.append("description = ?")
+        values.append(payload.description.strip())
     if payload.prompt is not None:
         fields.append("prompt = ?")
         values.append(payload.prompt.strip())
@@ -256,7 +240,7 @@ def delete_template(template_key: str, user: dict = Depends(current_user)):
 
 @router.get("/conversations")
 def list_conversations(user: dict = Depends(current_user)):
-    where = "1 = 1" if user["role"] == "admin" or user.get("can_view_all") else "user_id = ?"
+    where = "1 = 1" if user["role"] == "admin" or user.get("can_view_all") else "c.user_id = ?"
     params = [] if where == "1 = 1" else [user["id"]]
     with connect() as conn:
         rows = conn.execute(
@@ -323,7 +307,7 @@ def delete_conversation(conversation_id: str, user: dict = Depends(current_user)
 
 @router.post("/conversations/{conversation_id}/messages")
 async def create_message(conversation_id: str, payload: TitleMessageCreate, user: dict = Depends(current_user)):
-    channel = ensure_channel(payload.channel_id)
+    channel = ensure_channel(payload.channel_id, user)
     selected_model = resolve_channel_model(channel, payload.text_model, "text")
     created_at = now_iso()
     user_message_id = uuid4().hex
@@ -351,7 +335,9 @@ async def create_message(conversation_id: str, payload: TitleMessageCreate, user
             (channel["id"], created_at, conversation_id),
         )
     messages = []
-    messages.append({"role": "system", "content": build_system_prompt(template["prompt"] if template else None, payload)})
+    system_prompt = build_system_prompt(template["prompt"] if template else None, payload)
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
     messages.extend({"role": row["role"], "content": row["content"]} for row in prior if row["role"] in {"user", "assistant"})
     messages.append({"role": "user", "content": user_content})
 

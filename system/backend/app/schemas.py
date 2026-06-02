@@ -57,13 +57,17 @@ class StyleTemplateUpdate(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    username: str = Field(min_length=1, max_length=120)
+    email: str = Field(min_length=1, max_length=160)
     password: str = Field(min_length=1, max_length=200)
 
 
 class RegisterRequest(BaseModel):
     invite_code: str = Field(min_length=8, max_length=80)
-    username: str = Field(min_length=1, max_length=80)
+    password: str = Field(min_length=6, max_length=200)
+
+
+class PasswordChangeRequest(BaseModel):
+    old_password: str = Field(min_length=1, max_length=200)
     password: str = Field(min_length=6, max_length=200)
 
 
@@ -78,14 +82,20 @@ class UserUpdate(BaseModel):
     password: str | None = Field(default=None, min_length=6, max_length=200)
 
 
+class TaskVisibilityUpdate(BaseModel):
+    admin_visible: bool
+
+
 class TitleTemplateCreate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
+    description: str = Field(default="", max_length=200)
     prompt: str = Field(min_length=1, max_length=3000)
     is_active: bool = True
 
 
 class TitleTemplateUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=80)
+    description: str | None = Field(default=None, max_length=200)
     prompt: str | None = Field(default=None, min_length=1, max_length=3000)
     is_active: bool | None = None
 

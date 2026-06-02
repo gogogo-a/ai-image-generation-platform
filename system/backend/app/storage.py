@@ -7,6 +7,7 @@ from typing import Iterable
 from uuid import uuid4
 
 from fastapi import UploadFile
+from PIL import Image, ImageOps
 
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -14,6 +15,7 @@ STORAGE_ROOT = BACKEND_ROOT / "storage"
 UPLOAD_DIR = STORAGE_ROOT / "uploads"
 EXAMPLE_DIR = STORAGE_ROOT / "examples"
 OUTPUT_DIR = STORAGE_ROOT / "outputs"
+THUMBNAIL_DIR = STORAGE_ROOT / "thumbnails"
 
 ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 ALLOWED_MIME_TYPES = {"image/jpeg", "image/png", "image/webp"}
@@ -27,7 +29,7 @@ class UserFacingError(Exception):
 
 
 def ensure_storage() -> None:
-    for path in (UPLOAD_DIR, EXAMPLE_DIR, OUTPUT_DIR):
+    for path in (UPLOAD_DIR, EXAMPLE_DIR, OUTPUT_DIR, THUMBNAIL_DIR):
         path.mkdir(parents=True, exist_ok=True)
 
 
@@ -69,6 +71,7 @@ def save_output_from_base64(value: str, image_id: str) -> Path:
         path.write_bytes(base64.b64decode(value))
     except Exception as exc:
         raise UserFacingError("生成图片保存失败。") from exc
+    ensure_thumbnail(path)
     return path
 
 
@@ -78,7 +81,30 @@ def save_output_from_bytes(value: bytes, image_id: str, suffix: str = ".png") ->
         suffix = ".png"
     path = OUTPUT_DIR / f"{image_id}{suffix}"
     path.write_bytes(value)
+    ensure_thumbnail(path)
     return path
+
+
+def thumbnail_path_for(source_path: Path) -> Path:
+    return THUMBNAIL_DIR / f"{source_path.stem}.webp"
+
+
+def ensure_thumbnail(source_path: Path) -> Path:
+    ensure_storage()
+    thumbnail_path = thumbnail_path_for(source_path)
+    if thumbnail_path.exists():
+        return thumbnail_path
+    with Image.open(source_path) as image:
+        image = ImageOps.exif_transpose(image)
+        image.thumbnail((320, 320), Image.Resampling.LANCZOS)
+        if image.mode not in {"RGB", "RGBA"}:
+            image = image.convert("RGB")
+        if image.mode == "RGBA":
+            background = Image.new("RGB", image.size, (255, 255, 255))
+            background.paste(image, mask=image.getchannel("A"))
+            image = background
+        image.save(thumbnail_path, format="WEBP", quality=72, method=6)
+    return thumbnail_path
 
 
 def delete_paths(paths: Iterable[Path]) -> None:
@@ -87,4 +113,3 @@ def delete_paths(paths: Iterable[Path]) -> None:
             path.unlink(missing_ok=True)
         except OSError:
             pass
-

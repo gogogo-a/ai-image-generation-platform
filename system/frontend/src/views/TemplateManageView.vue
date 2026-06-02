@@ -6,6 +6,12 @@ import { api } from '../api/client'
 const showToast = inject('showToast')
 const confirmDialog = inject('confirmDialog')
 
+const templateTypes = [
+  { value: 'image', label: '图片生成模板', hint: '用于图片生成页' },
+  { value: 'title', label: '标题生成模板', hint: '用于标题生成页' },
+]
+
+const activeType = ref('image')
 const items = ref([])
 const editingKey = ref(null)
 const form = reactive({
@@ -16,9 +22,28 @@ const form = reactive({
 })
 
 const isEditing = computed(() => editingKey.value !== null)
+const activeMeta = computed(() => templateTypes.find((item) => item.value === activeType.value) || templateTypes[0])
+const apiSet = computed(() => (
+  activeType.value === 'title'
+    ? {
+        list: api.listTitleTemplates,
+        create: api.createTitleTemplate,
+        update: api.updateTitleTemplate,
+        delete: api.deleteTitleTemplate,
+      }
+    : {
+        list: api.listTemplates,
+        create: api.createTemplate,
+        update: api.updateTemplate,
+        delete: api.deleteTemplate,
+      }
+))
 
 function defaultPrompt() {
-  return '将这张真实产品图优化为高质量商品图。严格保持产品主体、颜色、比例、结构、品牌标识、材质和视角不变，不添加不存在的文字、配件、Logo 或功能。只优化背景、清晰度、光影层次和整体高级感，输出 1:1 正方形图片。'
+  if (activeType.value === 'title') {
+    return '根据用户输入的商品信息生成标题，突出核心关键词、产品卖点和适用场景，标题要自然清晰、可直接使用。'
+  }
+  return '将这张真实产品图优化为高质量商品图，保持产品主体清晰，优化背景、光影、质感和整体观感。'
 }
 
 function resetForm() {
@@ -31,11 +56,18 @@ function resetForm() {
 
 async function loadItems() {
   try {
-    const data = await api.listTemplates()
+    const data = await apiSet.value.list()
     items.value = data.items || []
   } catch (error) {
     showToast(error.message, 'error')
   }
+}
+
+async function switchType(type) {
+  if (activeType.value === type) return
+  activeType.value = type
+  resetForm()
+  await loadItems()
 }
 
 function editItem(item) {
@@ -60,10 +92,10 @@ async function saveItem() {
 
   try {
     if (isEditing.value) {
-      await api.updateTemplate(editingKey.value, payload)
+      await apiSet.value.update(editingKey.value, payload)
       showToast('模板已保存。')
     } else {
-      await api.createTemplate(payload)
+      await apiSet.value.create(payload)
       showToast('模板已添加。')
     }
     resetForm()
@@ -75,7 +107,7 @@ async function saveItem() {
 
 async function toggleItem(item) {
   try {
-    await api.updateTemplate(item.key, { is_active: !item.is_active })
+    await apiSet.value.update(item.key, { is_active: !item.is_active })
     showToast(item.is_active ? '模板已停用。' : '模板已启用。')
     await loadItems()
   } catch (error) {
@@ -90,7 +122,7 @@ function deleteItem(item) {
     confirmText: '删除',
     onConfirm: async () => {
       try {
-        await api.deleteTemplate(item.key)
+        await apiSet.value.delete(item.key)
         showToast('模板已删除。')
         await loadItems()
         if (editingKey.value === item.key) resetForm()
@@ -111,7 +143,7 @@ onMounted(async () => {
   <div class="page-stack">
     <header class="page-header">
       <div>
-        <h1>风格模板</h1>
+        <h1>模板管理</h1>
       </div>
       <button type="button" class="secondary-action" @click="resetForm">
         <Plus :size="16" aria-hidden="true" />
@@ -119,23 +151,41 @@ onMounted(async () => {
       </button>
     </header>
 
+    <div class="title-mode-toggle" role="group" aria-label="模板分类">
+      <button
+        v-for="item in templateTypes"
+        :key="item.value"
+        type="button"
+        :class="{ active: activeType === item.value }"
+        @click="switchType(item.value)"
+      >
+        {{ item.label }}
+      </button>
+    </div>
+
     <section class="settings-grid">
       <form class="settings-form" @submit.prevent="saveItem">
         <div class="section-heading">
           <h2>{{ isEditing ? '编辑模板' : '新增模板' }}</h2>
-          <p>模板会出现在生成页中</p>
+          <p>{{ activeMeta.hint }}</p>
         </div>
 
         <label>
           <span>模板名称</span>
-          <input v-model="form.name" type="text" autocomplete="off" placeholder="例如：ins 高级生活感" required />
+          <input
+            v-model="form.name"
+            type="text"
+            autocomplete="off"
+            :placeholder="activeType === 'title' ? '例如：Amazon 标题' : '例如：ins 高级生活感'"
+            required
+          />
         </label>
         <label>
           <span>简短说明</span>
           <input v-model="form.description" type="text" autocomplete="off" placeholder="用于选择模板时快速识别" />
         </label>
         <label>
-          <span>风格提示词</span>
+          <span>模板提示词</span>
           <textarea v-model="form.prompt" rows="10" required />
         </label>
         <label class="switch-row">
@@ -151,15 +201,14 @@ onMounted(async () => {
 
       <section class="key-list">
         <div class="section-heading">
-          <h2>模板列表</h2>
-          <p>系统模板可编辑和停用，自定义模板可删除</p>
+          <h2>{{ activeMeta.label }}</h2>
+          <p>只显示当前账号创建的模板</p>
         </div>
 
         <article v-for="item in items" :key="item.key" class="key-card template-manage-card">
           <div>
             <div class="key-title">
               <h3>{{ item.name }}</h3>
-              <span v-if="item.is_system" class="status-pill">系统</span>
               <span class="status-pill" :class="{ ready: item.is_active }">
                 {{ item.is_active ? '启用' : '停用' }}
               </span>
@@ -178,7 +227,6 @@ onMounted(async () => {
               type="button"
               class="icon-button danger"
               aria-label="删除模板"
-              :disabled="item.is_system"
               @click="deleteItem(item)"
             >
               <Trash2 :size="16" aria-hidden="true" />

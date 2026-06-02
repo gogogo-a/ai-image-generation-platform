@@ -4,6 +4,9 @@
 *.zip
 linux_release/
 verify_linux_zip/
+release_db/
+zip_check/
+app.sqlite3
 
 __pycache__/
 *.py[cod]

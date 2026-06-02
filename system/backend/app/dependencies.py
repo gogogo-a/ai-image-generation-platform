@@ -8,7 +8,6 @@ from .database import connect
 def user_response(row) -> dict:
     return {
         "id": row["id"],
-        "username": row["username"],
         "email": row["email"],
         "role": row["role"],
         "is_active": bool(row["is_active"]),
@@ -57,6 +56,13 @@ def require_admin(user: dict) -> dict:
 
 
 def can_view_task(user: dict, task_row) -> bool:
-    if user["role"] == "admin" or user.get("can_view_all"):
+    if not task_row:
+        return False
+    if task_row["user_id"] == user["id"]:
         return True
-    return task_row and task_row["user_id"] == user["id"]
+    if user["role"] == "admin" or user.get("can_view_all"):
+        try:
+            return bool(task_row["admin_visible"])
+        except (KeyError, IndexError):
+            return False
+    return False

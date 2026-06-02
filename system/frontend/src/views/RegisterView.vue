@@ -1,21 +1,53 @@
 <script setup>
-import { inject, reactive, ref } from 'vue'
+import { inject, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api/client'
 
 const route = useRoute()
 const showToast = inject('showToast')
 const loading = ref(false)
+const loadingInvite = ref(false)
+const inviteError = ref('')
 const form = reactive({
   invite_code: String(route.query.invite || ''),
-  username: '',
+  email: '',
   password: '',
+  confirm_password: '',
 })
 
+async function loadInvite() {
+  if (!form.invite_code) {
+    inviteError.value = '邀请链接无效或已使用。'
+    return
+  }
+  loadingInvite.value = true
+  inviteError.value = ''
+  try {
+    const data = await api.getInviteInfo(form.invite_code)
+    form.email = data.email || ''
+  } catch (error) {
+    inviteError.value = error.message
+    showToast(error.message, 'error')
+  } finally {
+    loadingInvite.value = false
+  }
+}
+
 async function submit() {
+  if (!form.email) {
+    showToast('邀请链接无效或已使用。', 'error')
+    return
+  }
+  if (form.password !== form.confirm_password) {
+    showToast('两次密码不一致。', 'error')
+    return
+  }
   loading.value = true
   try {
-    const data = await api.register(form)
+    const data = await api.register({
+      invite_code: form.invite_code,
+      password: form.password,
+    })
     localStorage.setItem('auth_token', data.token)
     localStorage.setItem('auth_user', JSON.stringify(data.user))
     location.href = '/generate'
@@ -25,6 +57,8 @@ async function submit() {
     loading.value = false
   }
 }
+
+onMounted(loadInvite)
 </script>
 
 <template>
@@ -39,15 +73,20 @@ async function submit() {
         <input v-model="form.invite_code" type="text" autocomplete="off" required />
       </label>
       <label>
-        <span>账号</span>
-        <input v-model="form.username" type="text" autocomplete="username" required />
+        <span>邮箱</span>
+        <input v-model="form.email" type="email" autocomplete="email" readonly required />
       </label>
       <label>
         <span>密码</span>
         <input v-model="form.password" type="password" autocomplete="new-password" required />
       </label>
-      <button type="submit" class="primary-action" :disabled="loading">
-        <span>{{ loading ? '注册中' : '注册' }}</span>
+      <label>
+        <span>确认密码</span>
+        <input v-model="form.confirm_password" type="password" autocomplete="new-password" required />
+      </label>
+      <p v-if="inviteError" class="form-error">{{ inviteError }}</p>
+      <button type="submit" class="primary-action" :disabled="loading || loadingInvite || !form.email || Boolean(inviteError)">
+        <span>{{ loading || loadingInvite ? '处理中' : '注册' }}</span>
       </button>
       <RouterLink class="auth-link" to="/login">返回登录</RouterLink>
     </form>

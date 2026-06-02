@@ -36,6 +36,10 @@ async function copy(item) {
 }
 
 async function remove(item) {
+  if (item.is_used) {
+    showToast('已使用的邀请不能删除。', 'error')
+    return
+  }
   try {
     await api.deleteInvite(item.id)
     showToast('邀请已删除。')
@@ -79,7 +83,9 @@ onMounted(load)
         </div>
         <div class="task-actions">
           <button type="button" class="secondary-action compact" @click="copy(item)">复制链接</button>
-          <button type="button" class="secondary-action compact" @click="remove(item)">删除</button>
+          <button type="button" class="secondary-action compact" :disabled="item.is_used" @click="remove(item)">
+            {{ item.is_used ? '不可删除' : '删除' }}
+          </button>
         </div>
       </article>
     </section>

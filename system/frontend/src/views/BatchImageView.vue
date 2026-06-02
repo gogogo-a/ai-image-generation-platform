@@ -13,9 +13,11 @@ const images = ref([])
 const apiChannels = ref([])
 const selectedChannelId = ref('')
 const selectedModel = ref('')
+const taskName = ref('')
 const mode = ref('optimize')
 const targetLanguage = ref('英文')
 const customPrompt = ref('')
+const adminVisible = ref(false)
 const quality = ref('auto')
 const aspectRatio = ref('1:1')
 const resolution = ref('1024')
@@ -97,6 +99,7 @@ async function submit() {
   }
   const form = new FormData()
   images.value.forEach((file) => form.append('images', file))
+  form.append('task_name', taskName.value.trim())
   form.append('mode', mode.value)
   form.append('target_language', targetLanguage.value)
   form.append('custom_prompt', customPrompt.value.trim())
@@ -105,12 +108,15 @@ async function submit() {
   form.append('resolution', resolution.value)
   form.append('channel_id', selectedChannelId.value)
   form.append('model', selectedModel.value)
+  form.append('admin_visible', adminVisible.value ? 'true' : 'false')
   persistSelection()
   loading.value = true
   try {
     await api.createBatchImage(form)
     showToast('批量任务已创建，可在作品记录查看进度。')
     images.value = []
+    taskName.value = ''
+    adminVisible.value = false
   } catch (error) {
     showToast(error.message, 'error')
   } finally {
@@ -157,6 +163,11 @@ onMounted(loadConfig)
           </div>
 
           <div class="generate-settings-grid">
+            <label class="select-field wide-field">
+              <span>任务名称</span>
+              <input v-model="taskName" type="text" maxlength="80" autocomplete="off" placeholder="不填将自动生成" />
+            </label>
+
             <label class="select-field wide-field">
               <span>使用密钥</span>
               <select v-model="selectedChannelId">
@@ -213,6 +224,11 @@ onMounted(loadConfig)
               <select v-model="resolution">
                 <option v-for="item in resolutionOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
               </select>
+            </label>
+
+            <label class="switch-row wide-field">
+              <input v-model="adminVisible" type="checkbox" />
+              <span>允许管理员查看</span>
             </label>
           </div>
 

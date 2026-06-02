@@ -56,7 +56,7 @@ function draw() {
   userChart.setOption({
     tooltip: {},
     xAxis: { type: 'value' },
-    yAxis: { type: 'category', data: data.value.user_rank.map((item) => item.username) },
+    yAxis: { type: 'category', data: data.value.user_rank.map((item) => item.email) },
     series: [{ type: 'bar', data: data.value.user_rank.map((item) => item.total) }],
   })
   const apiChart = echarts.init(apiRef.value)
@@ -108,7 +108,7 @@ onBeforeUnmount(disposeCharts)
           <span>用户</span>
           <select v-model="selectedUser">
             <option value="">全部用户</option>
-            <option v-for="item in users" :key="item.id" :value="item.id">{{ item.username }}</option>
+            <option v-for="item in users" :key="item.id" :value="item.id">{{ item.email }}</option>
           </select>
         </label>
         <label class="select-field compact-select">
@@ -136,22 +136,6 @@ onBeforeUnmount(disposeCharts)
       <article class="report-card"><h2>类型占比</h2><div ref="typeRef" class="chart-box"></div></article>
       <article class="report-card"><h2>用户排行</h2><div ref="userRef" class="chart-box"></div></article>
       <article class="report-card"><h2>API 使用</h2><div ref="apiRef" class="chart-box"></div></article>
-      <article class="report-card duration-card">
-        <h2>账号平均用时</h2>
-        <div v-if="data?.duration_by_user?.length" class="duration-table">
-          <div class="duration-row duration-head">
-            <span>账号</span>
-            <span>平均用时</span>
-            <span>统计数量</span>
-          </div>
-          <div v-for="item in data.duration_by_user" :key="item.user_id || item.username" class="duration-row">
-            <span>{{ item.username }}</span>
-            <strong>{{ formatDuration(item.avg_image_seconds) }}</strong>
-            <span>{{ item.item_count }}</span>
-          </div>
-        </div>
-        <div v-else class="report-empty">暂无数据</div>
-      </article>
     </section>
   </div>
 </template>

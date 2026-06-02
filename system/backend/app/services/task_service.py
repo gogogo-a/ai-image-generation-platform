@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from uuid import uuid4
 
 from fastapi import HTTPException, UploadFile
@@ -8,20 +9,23 @@ from ..database import connect, dump_path_list, get_active_channel, get_style_te
 from ..storage import UPLOAD_DIR, UserFacingError, save_upload
 from ..task_runner import start_task
 from .image_options import normalize_ratio, normalize_resolution, output_size
-from .prompt_service import DEFAULT_OPTIMIZE_PROMPT, batch_prompt, build_generation_prompt
+from .prompt_service import batch_prompt, build_generation_prompt
 from .serializers import task_response
 
 
-def get_channel(channel_id: int | None) -> dict | None:
+def get_channel(channel_id: int | None, user_id: int) -> dict | None:
     with connect() as conn:
         if channel_id:
-            row = conn.execute("SELECT * FROM api_channels WHERE id = ?", (channel_id,)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM api_channels WHERE id = ? AND user_id = ?",
+                (channel_id, user_id),
+            ).fetchone()
             return row_to_channel(row, include_secret=True) if row else None
-    return get_active_channel()
+    return get_active_channel(user_id)
 
 
-def ensure_channel(channel_id: int | None) -> dict:
-    channel = get_channel(channel_id)
+def ensure_channel(channel_id: int | None, user: dict) -> dict:
+    channel = get_channel(channel_id, user["id"])
     if not channel:
         raise HTTPException(status_code=400, detail="请先添加 API 配置。")
     return channel
@@ -45,10 +49,21 @@ def resolve_channel_model(channel: dict, requested_model: str | None, model_type
     return selected
 
 
+def normalize_task_name(value: str, default_prefix: str) -> str:
+    name = (value or "").strip()
+    if len(name) > 80:
+        raise HTTPException(status_code=400, detail="任务名称不能超过 80 个字。")
+    if name:
+        return name
+    created = datetime.now().strftime("%Y-%m-%d %H:%M")
+    return f"{default_prefix} {created}"
+
+
 async def create_image_task(
     *,
     user: dict,
     product_images: list[UploadFile],
+    task_name: str,
     template_key: str,
     count: int,
     quality: str,
@@ -57,23 +72,25 @@ async def create_image_task(
     model: str,
     aspect_ratio: str,
     resolution: str,
+    admin_visible: bool = False,
 ) -> dict:
     if count < 1 or count > 100:
         raise HTTPException(status_code=400, detail="生成数量需要在 1 到 100 之间。")
     if quality not in {"auto", "low", "medium", "high"}:
         raise HTTPException(status_code=400, detail="请选择有效图片质量。")
     template_key = template_key.strip()
-    template = get_style_template(template_key, active_only=True) if template_key else None
+    template = get_style_template(template_key, user["id"], active_only=True) if template_key else None
     if template_key and not template:
         raise HTTPException(status_code=400, detail="请选择有效模板。")
-    channel = ensure_channel(channel_id)
+    channel = ensure_channel(channel_id, user)
     selected_model = resolve_channel_model(channel, model, "image")
     ratio = normalize_ratio(aspect_ratio)
     res = normalize_resolution(resolution)
     size = output_size(ratio, res)
-    base_prompt = template["prompt"] if template else DEFAULT_OPTIMIZE_PROMPT
+    base_prompt = template["prompt"] if template else ""
     task_template_key = template_key or "none"
     task_template_name = template["name"] if template else "无模板优化"
+    display_name = normalize_task_name(task_name, "图片生成")
     prompt = build_generation_prompt(base_prompt, custom_prompt, ratio, size)
 
     saved_uploads = []
@@ -94,14 +111,16 @@ async def create_image_task(
         conn.execute(
             """
             INSERT INTO tasks
-                (id, user_id, task_type, template_key, template_name, prompt, requested_count, channel_id,
+                (id, user_id, admin_visible, task_type, task_name, template_key, template_name, prompt, requested_count, channel_id,
                  total_items, total_images, completed_images, failed_items, status, quality, aspect_ratio,
-                 resolution, output_size, model, error_message, stop_requested, retry_of, created_at, started_at, completed_at)
-            VALUES (?, ?, 'image', ?, ?, ?, ?, ?, 1, ?, 0, 0, 'queued', ?, ?, ?, ?, ?, NULL, 0, NULL, ?, NULL, NULL)
+                 resolution, output_size, model, error_message, stop_requested, retry_of, created_at, started_at, completed_at, updated_at)
+            VALUES (?, ?, ?, 'image', ?, ?, ?, ?, ?, ?, 1, ?, 0, 0, 'queued', ?, ?, ?, ?, ?, NULL, 0, NULL, ?, NULL, NULL, ?)
             """,
             (
                 task_id,
                 user["id"],
+                1 if admin_visible else 0,
+                display_name,
                 task_template_key,
                 task_template_name,
                 prompt,
@@ -113,6 +132,7 @@ async def create_image_task(
                 res,
                 size,
                 selected_model,
+                created_at,
                 created_at,
             ),
         )
@@ -163,6 +183,7 @@ async def create_batch_task(
     *,
     user: dict,
     images: list[UploadFile],
+    task_name: str,
     mode: str,
     target_language: str,
     custom_prompt: str,
@@ -171,12 +192,13 @@ async def create_batch_task(
     model: str,
     aspect_ratio: str,
     resolution: str,
+    admin_visible: bool = False,
 ) -> dict:
     if mode not in {"optimize", "translate"}:
         raise HTTPException(status_code=400, detail="请选择有效处理方式。")
     if quality not in {"auto", "low", "medium", "high"}:
         raise HTTPException(status_code=400, detail="请选择有效图片质量。")
-    channel = ensure_channel(channel_id)
+    channel = ensure_channel(channel_id, user)
     selected_model = resolve_channel_model(channel, model, "image")
     ratio = normalize_ratio(aspect_ratio)
     res = normalize_resolution(resolution)
@@ -192,18 +214,21 @@ async def create_batch_task(
     task_id = uuid4().hex
     created_at = now_iso()
     template_name = "批量图片翻译" if mode == "translate" else "批量图片优化"
+    display_name = normalize_task_name(task_name, "批量改图")
     with connect() as conn:
         conn.execute(
             """
             INSERT INTO tasks
-                (id, user_id, task_type, template_key, template_name, prompt, requested_count, channel_id,
+                (id, user_id, admin_visible, task_type, task_name, template_key, template_name, prompt, requested_count, channel_id,
                  total_items, total_images, completed_images, failed_items, status, quality, aspect_ratio,
-                 resolution, output_size, model, error_message, stop_requested, retry_of, created_at, started_at, completed_at)
-            VALUES (?, ?, 'batch_image', ?, ?, ?, 1, ?, ?, ?, 0, 0, 'queued', ?, ?, ?, ?, ?, NULL, 0, NULL, ?, NULL, NULL)
+                 resolution, output_size, model, error_message, stop_requested, retry_of, created_at, started_at, completed_at, updated_at)
+            VALUES (?, ?, ?, 'batch_image', ?, ?, ?, ?, 1, ?, ?, ?, 0, 0, 'queued', ?, ?, ?, ?, ?, NULL, 0, NULL, ?, NULL, NULL, ?)
             """,
             (
                 task_id,
                 user["id"],
+                1 if admin_visible else 0,
+                display_name,
                 mode,
                 template_name,
                 prompt,
@@ -215,6 +240,7 @@ async def create_batch_task(
                 res,
                 size,
                 selected_model,
+                created_at,
                 created_at,
             ),
         )

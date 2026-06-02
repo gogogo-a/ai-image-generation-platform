@@ -9,6 +9,7 @@ def generated_image_response(row) -> dict:
         "id": row["id"],
         "filename": row["filename"],
         "preview_url": f"/api/images/{row['id']}",
+        "thumbnail_url": f"/api/images/{row['id']}/thumbnail",
         "download_url": f"/api/images/{row['id']}/download",
         "created_at": row["created_at"],
     }
@@ -77,7 +78,9 @@ def task_response(row, generations: list[dict] | None = None, preview_images: li
     data = {
         "id": row["id"],
         "user_id": row["user_id"],
+        "admin_visible": bool(row["admin_visible"]) if "admin_visible" in row.keys() else False,
         "task_type": row["task_type"],
+        "task_name": row["task_name"] if "task_name" in row.keys() else "",
         "template_key": row["template_key"],
         "template_name": row["template_name"],
         "prompt": row["prompt"],
@@ -100,6 +103,7 @@ def task_response(row, generations: list[dict] | None = None, preview_images: li
         "created_at": row["created_at"],
         "started_at": row["started_at"],
         "completed_at": row["completed_at"],
+        "updated_at": row["updated_at"] if "updated_at" in row.keys() else row["created_at"],
     }
     try:
         data["owner_name"] = row["owner_name"]

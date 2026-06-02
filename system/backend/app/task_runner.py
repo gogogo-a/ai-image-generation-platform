@@ -29,6 +29,7 @@ def _is_stop_requested(task_id: str) -> bool:
 
 def _recount_task(task_id: str) -> None:
     with connect() as conn:
+        updated_at = now_iso()
         completed_images = conn.execute(
             """
             SELECT COUNT(*) AS total
@@ -43,8 +44,8 @@ def _recount_task(task_id: str) -> None:
             (task_id,),
         ).fetchone()["total"]
         conn.execute(
-            "UPDATE tasks SET completed_images = ?, failed_items = ? WHERE id = ?",
-            (completed_images, failed_items, task_id),
+            "UPDATE tasks SET completed_images = ?, failed_items = ?, updated_at = ? WHERE id = ?",
+            (completed_images, failed_items, updated_at, task_id),
         )
 
 
@@ -67,19 +68,21 @@ def _concurrency_limit(channel: dict) -> int:
 
 def _reset_task_runtime(task_id: str, concurrency_limit: int = 0) -> None:
     with connect() as conn:
+        updated_at = now_iso()
         conn.execute(
             """
             UPDATE tasks
-            SET concurrency_limit = ?, active_workers = 0
+            SET concurrency_limit = ?, active_workers = 0, updated_at = ?
             WHERE id = ?
             """,
-            (concurrency_limit, task_id),
+            (concurrency_limit, updated_at, task_id),
         )
     _refresh_task_runtime(task_id)
 
 
 def _refresh_task_runtime(task_id: str) -> None:
     with connect() as conn:
+        updated_at = now_iso()
         row = conn.execute(
             """
             SELECT
@@ -94,18 +97,18 @@ def _refresh_task_runtime(task_id: str) -> None:
         conn.execute(
             """
             UPDATE tasks
-            SET active_workers = ?, attempt_count = ?, auto_retry_count = ?
+            SET active_workers = ?, attempt_count = ?, auto_retry_count = ?, updated_at = ?
             WHERE id = ?
             """,
-            (row["active"], row["attempts"], row["retries"], task_id),
+            (row["active"], row["attempts"], row["retries"], updated_at, task_id),
         )
 
 
 def _set_task_concurrency(task_id: str, concurrency_limit: int) -> None:
     with connect() as conn:
         conn.execute(
-            "UPDATE tasks SET concurrency_limit = ? WHERE id = ?",
-            (max(0, concurrency_limit), task_id),
+            "UPDATE tasks SET concurrency_limit = ?, updated_at = ? WHERE id = ?",
+            (max(0, concurrency_limit), now_iso(), task_id),
         )
 
 
@@ -302,8 +305,8 @@ def _mark_task_stopped(task_id: str) -> None:
             (task_id,),
         )
         conn.execute(
-            "UPDATE tasks SET status = 'stopped', active_workers = 0, completed_at = ? WHERE id = ?",
-            (completed_at, task_id),
+            "UPDATE tasks SET status = 'stopped', active_workers = 0, completed_at = ?, updated_at = ? WHERE id = ?",
+            (completed_at, completed_at, task_id),
         )
     _finalize_open_run_items(task_id, "stopped")
     _recount_task(task_id)
@@ -348,10 +351,10 @@ def _finish_task_from_generations(task_id: str) -> None:
         conn.execute(
             """
             UPDATE tasks
-            SET status = ?, error_message = ?, active_workers = 0, completed_at = ?
+            SET status = ?, error_message = ?, active_workers = 0, completed_at = ?, updated_at = ?
             WHERE id = ?
             """,
-            (final_status, final_message, now_iso(), task_id),
+            (final_status, final_message, now_iso(), now_iso(), task_id),
         )
     _refresh_task_runtime(task_id)
     _recount_task(task_id)
@@ -703,14 +706,17 @@ async def run_task(task_id: str) -> None:
         return
 
     with connect() as conn:
-        channel_row = conn.execute("SELECT * FROM api_channels WHERE id = ?", (task["channel_id"],)).fetchone()
+        channel_row = conn.execute(
+            "SELECT * FROM api_channels WHERE id = ? AND user_id = ?",
+            (task["channel_id"], task["user_id"]),
+        ).fetchone()
         generation_rows = conn.execute(
             "SELECT * FROM generations WHERE task_id = ? ORDER BY sort_order ASC, created_at ASC",
             (task_id,),
         ).fetchall()
         conn.execute(
-            "UPDATE tasks SET status = 'running', started_at = ?, error_message = NULL WHERE id = ?",
-            (now_iso(), task_id),
+            "UPDATE tasks SET status = 'running', started_at = ?, error_message = NULL, updated_at = ? WHERE id = ?",
+            (now_iso(), now_iso(), task_id),
         )
 
     if not channel_row:
@@ -718,10 +724,10 @@ async def run_task(task_id: str) -> None:
             conn.execute(
                 """
                 UPDATE tasks
-                SET status = 'failed', error_message = ?, completed_at = ?
+                SET status = 'failed', error_message = ?, completed_at = ?, updated_at = ?
                 WHERE id = ?
                 """,
-                ("API 配置不可用，请重新选择配置。", now_iso(), task_id),
+                ("API 配置不可用，请重新选择配置。", now_iso(), now_iso(), task_id),
             )
         return
 

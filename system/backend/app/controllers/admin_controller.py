@@ -45,7 +45,7 @@ def update_user(user_id: int, payload: UserUpdate, user: dict = Depends(current_
         values.append(1 if payload.can_view_all else 0)
     if payload.role is not None:
         if user_id == user["id"] and payload.role != "admin":
-            raise HTTPException(status_code=400, detail="不能修改当前账号的管理员角色。")
+            raise HTTPException(status_code=400, detail="不能修改当前用户的管理员角色。")
         fields.append("role = ?")
         values.append(payload.role)
     if payload.password:
@@ -69,7 +69,7 @@ def update_user(user_id: int, payload: UserUpdate, user: dict = Depends(current_
 def disable_user(user_id: int, user: dict = Depends(current_user)):
     require_admin(user)
     if user_id == user["id"]:
-        raise HTTPException(status_code=400, detail="不能停用当前账号。")
+        raise HTTPException(status_code=400, detail="不能停用当前用户。")
     with connect() as conn:
         row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
         if not row:
@@ -97,6 +97,11 @@ def create_user_invite(payload: InviteCreate, user: dict = Depends(current_user)
 def delete_invite(invite_id: int, user: dict = Depends(current_user)):
     require_admin(user)
     with connect() as conn:
+        row = conn.execute("SELECT * FROM invites WHERE id = ?", (invite_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="邀请不存在。")
+        if row["is_used"]:
+            raise HTTPException(status_code=400, detail="已使用的邀请不能删除。")
         conn.execute("DELETE FROM invites WHERE id = ?", (invite_id,))
     return {"ok": True}
 
@@ -114,21 +119,31 @@ def reports(
     since = (datetime.now(timezone.utc) - timedelta(days=days - 1)).date().isoformat()
     filters = ["date(t.created_at) >= date(?)"]
     params: list = [since]
+    duration_filters = ["date(ri.completed_at) >= date(?)"]
+    duration_params: list = [since]
     if user_id:
         filters.append("t.user_id = ?")
         params.append(user_id)
+        duration_filters.append("t.user_id = ?")
+        duration_params.append(user_id)
     if task_type:
         filters.append("t.task_type = ?")
         params.append(task_type)
+        duration_filters.append("t.task_type = ?")
+        duration_params.append(task_type)
     else:
         filters.append("t.task_type IN ('image', 'batch_image')")
+        duration_filters.append("t.task_type IN ('image', 'batch_image')")
     where = " AND ".join(filters)
-    duration_where = (
-        f"{where} AND ri.status IN ('completed', 'failed') "
-        "AND ri.started_at IS NOT NULL "
-        "AND ri.completed_at IS NOT NULL "
-        "AND julianday(ri.completed_at) >= julianday(ri.started_at)"
+    duration_filters.extend(
+        [
+            "ri.status IN ('completed', 'failed')",
+            "ri.started_at IS NOT NULL",
+            "ri.completed_at IS NOT NULL",
+            "julianday(ri.completed_at) >= julianday(ri.started_at)",
+        ]
     )
+    duration_where = " AND ".join(duration_filters)
     with connect() as conn:
         summary = conn.execute(
             f"""
@@ -150,7 +165,7 @@ def reports(
             JOIN tasks t ON t.id = ri.task_id
             WHERE {duration_where}
             """,
-            params,
+            duration_params,
         ).fetchone()
         trend = conn.execute(
             f"""
@@ -173,7 +188,7 @@ def reports(
         ).fetchall()
         user_rows = conn.execute(
             f"""
-            SELECT COALESCE(u.username, '未归属') AS username, COUNT(t.id) AS total
+            SELECT COALESCE(u.email, '未归属') AS email, COUNT(t.id) AS total
             FROM tasks t
             LEFT JOIN users u ON u.id = t.user_id
             WHERE {where}
@@ -198,7 +213,7 @@ def reports(
         duration_user_rows = conn.execute(
             f"""
             SELECT t.user_id AS user_id,
-                   COALESCE(u.username, '未归属') AS username,
+                   COALESCE(u.email, '未归属') AS email,
                    COUNT(ri.id) AS item_count,
                    AVG((julianday(ri.completed_at) - julianday(ri.started_at)) * 86400.0) AS avg_seconds
             FROM task_run_items ri
@@ -208,7 +223,23 @@ def reports(
             GROUP BY t.user_id
             ORDER BY avg_seconds ASC, item_count DESC
             """,
-            params,
+            duration_params,
+        ).fetchall()
+        duration_period_rows = conn.execute(
+            f"""
+            SELECT date(ri.completed_at) AS day,
+                   t.user_id AS user_id,
+                   COALESCE(u.email, '未归属') AS email,
+                   COUNT(ri.id) AS item_count,
+                   AVG((julianday(ri.completed_at) - julianday(ri.started_at)) * 86400.0) AS avg_seconds
+            FROM task_run_items ri
+            JOIN tasks t ON t.id = ri.task_id
+            LEFT JOIN users u ON u.id = t.user_id
+            WHERE {duration_where}
+            GROUP BY date(ri.completed_at), t.user_id
+            ORDER BY day ASC, email ASC
+            """,
+            duration_params,
         ).fetchall()
     return {
         "summary": {
@@ -227,10 +258,20 @@ def reports(
         "duration_by_user": [
             {
                 "user_id": row["user_id"],
-                "username": row["username"],
+                "email": row["email"],
                 "avg_image_seconds": _rounded_seconds(row["avg_seconds"]),
                 "item_count": row["item_count"] or 0,
             }
             for row in duration_user_rows
+        ],
+        "duration_by_period": [
+            {
+                "day": row["day"],
+                "user_id": row["user_id"],
+                "email": row["email"],
+                "avg_image_seconds": _rounded_seconds(row["avg_seconds"]),
+                "item_count": row["item_count"] or 0,
+            }
+            for row in duration_period_rows
         ],
     }
