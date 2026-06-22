@@ -25,6 +25,24 @@ from ..storage import UserFacingError
 router = APIRouter(prefix="/api", tags=["config"])
 
 
+def normalize_pagination(page: int = 1, page_size: int = 12) -> tuple[int, int]:
+    try:
+        normalized_page = int(page)
+    except (TypeError, ValueError):
+        normalized_page = 1
+    try:
+        normalized_page_size = int(page_size)
+    except (TypeError, ValueError):
+        normalized_page_size = 12
+    normalized_page = max(1, normalized_page)
+    normalized_page_size = min(100, max(1, normalized_page_size))
+    return normalized_page, normalized_page_size
+
+
+def keyword_like(keyword: str) -> str:
+    return f"%{(keyword or '').strip()}%"
+
+
 def clean_error(exc: Exception) -> HTTPException:
     if isinstance(exc, UserFacingError):
         return HTTPException(status_code=400, detail=exc.message)
@@ -79,13 +97,43 @@ def update_config(payload: ConfigUpdate, user: dict = Depends(current_user)) -> 
 
 
 @router.get("/api-keys")
-def list_api_keys(user: dict = Depends(current_user)) -> dict:
+def list_api_keys(
+    user: dict = Depends(current_user),
+    page: int = 1,
+    page_size: int = 12,
+    keyword: str = "",
+) -> dict:
+    page, page_size = normalize_pagination(page, page_size)
+    offset = (page - 1) * page_size
+    filters = ["a.user_id = ? OR g.user_id IS NOT NULL"]
+    params: list = [user["id"], user["id"]]
+    clean_keyword = keyword.strip()
+    if clean_keyword:
+        filters.append("(a.name LIKE ? OR a.base_url LIKE ? OR a.model LIKE ? OR a.text_model LIKE ?)")
+        params.extend([keyword_like(clean_keyword)] * 4)
+    where = " AND ".join(f"({item})" for item in filters)
     with connect() as conn:
+        total = conn.execute(
+            f"""
+            SELECT COUNT(DISTINCT a.id) AS total
+            FROM api_channels a
+            LEFT JOIN user_api_channel_grants g ON g.channel_id = a.id AND g.user_id = ?
+            WHERE {where}
+            """,
+            params,
+        ).fetchone()["total"]
         rows = conn.execute(
-            "SELECT * FROM api_channels WHERE user_id = ? ORDER BY is_active DESC, id DESC",
-            (user["id"],),
+            f"""
+            SELECT DISTINCT a.*
+            FROM api_channels a
+            LEFT JOIN user_api_channel_grants g ON g.channel_id = a.id AND g.user_id = ?
+            WHERE {where}
+            ORDER BY a.is_active DESC, a.id DESC
+            LIMIT ? OFFSET ?
+            """,
+            [*params, page_size, offset],
         ).fetchall()
-    return {"items": [row_to_channel(row) for row in rows]}
+    return {"items": [row_to_channel(row) for row in rows], "total": total, "page": page, "page_size": page_size}
 
 
 @router.post("/api-keys")
@@ -246,8 +294,43 @@ def delete_api_key(channel_id: int, user: dict = Depends(current_user)) -> dict:
 
 
 @router.get("/templates")
-def list_templates(user: dict = Depends(current_user)) -> dict:
-    return {"items": list_style_templates(user["id"], active_only=False)}
+def list_templates(
+    user: dict = Depends(current_user),
+    page: int = 1,
+    page_size: int = 12,
+    keyword: str = "",
+) -> dict:
+    page, page_size = normalize_pagination(page, page_size)
+    offset = (page - 1) * page_size
+    filters = ["s.template_type = 'image'", "s.user_id = ? OR g.user_id IS NOT NULL"]
+    params = [user["id"], user["id"]]
+    clean_keyword = keyword.strip()
+    if clean_keyword:
+        filters.append("(s.name LIKE ? OR s.description LIKE ? OR s.prompt LIKE ?)")
+        params.extend([keyword_like(clean_keyword)] * 3)
+    where = " AND ".join(f"({item})" for item in filters)
+    sql = """
+        FROM style_templates s
+        LEFT JOIN user_image_template_grants g ON g.template_key = s.key AND g.user_id = ?
+    """
+    with connect() as conn:
+        total = conn.execute(f"SELECT COUNT(DISTINCT s.key) AS total {sql} WHERE {where}", params).fetchone()["total"]
+        rows = conn.execute(
+            f"""
+            SELECT DISTINCT s.*
+            {sql}
+            WHERE {where}
+            ORDER BY s.created_at ASC
+            LIMIT ? OFFSET ?
+            """,
+            [*params, page_size, offset],
+        ).fetchall()
+    return {
+        "items": [row_to_template(row) for row in rows],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    }
 
 
 @router.post("/templates")

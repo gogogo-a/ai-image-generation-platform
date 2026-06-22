@@ -62,8 +62,13 @@ export const api = {
       body: JSON.stringify(payload),
     })
   },
-  listApiKeys() {
-    return request('/api/api-keys')
+  listApiKeys(params = {}) {
+    const query = new URLSearchParams()
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') query.set(key, value)
+    })
+    const suffix = query.toString() ? `?${query.toString()}` : ''
+    return request(`/api/api-keys${suffix}`)
   },
   fetchApiKeyModels(payload) {
     return request('/api/api-keys/models', {
@@ -144,8 +149,13 @@ export const api = {
       body: JSON.stringify(payload),
     })
   },
-  listTemplates() {
-    return request('/api/templates')
+  listTemplates(params = {}) {
+    const query = new URLSearchParams()
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') query.set(key, value)
+    })
+    const suffix = query.toString() ? `?${query.toString()}` : ''
+    return request(`/api/templates${suffix}`)
   },
   createTemplate(payload) {
     return request('/api/templates', {
@@ -168,6 +178,9 @@ export const api = {
     const query = new URLSearchParams(params)
     return request(`/api/admin/users?${query.toString()}`)
   },
+  getGrantOptions() {
+    return request('/api/admin/grant-options')
+  },
   updateUser(id, payload) {
     return request(`/api/admin/users/${id}`, {
       method: 'PUT',
@@ -178,8 +191,13 @@ export const api = {
   disableUser(id) {
     return request(`/api/admin/users/${id}`, { method: 'DELETE' })
   },
-  listInvites() {
-    return request('/api/admin/invites')
+  listInvites(params = {}) {
+    const query = new URLSearchParams()
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') query.set(key, value)
+    })
+    const suffix = query.toString() ? `?${query.toString()}` : ''
+    return request(`/api/admin/invites${suffix}`)
   },
   createInvite(payload) {
     return request('/api/admin/invites', {
@@ -198,8 +216,13 @@ export const api = {
     })
     return request(`/api/admin/reports?${query.toString()}`)
   },
-  listTitleTemplates() {
-    return request('/api/title/templates')
+  listTitleTemplates(params = {}) {
+    const query = new URLSearchParams()
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') query.set(key, value)
+    })
+    const suffix = query.toString() ? `?${query.toString()}` : ''
+    return request(`/api/title/templates${suffix}`)
   },
   createTitleTemplate(payload) {
     return request('/api/title/templates', {
@@ -247,9 +270,22 @@ export function assetUrl(path) {
   return `${API_BASE}${path}`
 }
 
+export function authenticatedAssetUrl(path) {
+  const token = localStorage.getItem('auth_token')
+  if (!token) return assetUrl(path)
+  const separator = path.includes('?') ? '&' : '?'
+  return assetUrl(`${path}${separator}token=${encodeURIComponent(token)}`)
+}
+
 export function taskImagesDownloadUrl(taskId, imageIds = []) {
   const params = imageIds.length ? `?image_ids=${encodeURIComponent(imageIds.join(','))}` : ''
-  return assetUrl(`/api/tasks/${taskId}/images/download${params}`)
+  return authenticatedAssetUrl(`/api/tasks/${taskId}/images/download${params}`)
+}
+
+export function comparisonDownloadUrl(imageId, inputIndexes = []) {
+  const cleanIndexes = inputIndexes.length ? inputIndexes : [0]
+  const params = `?input_indexes=${encodeURIComponent(cleanIndexes.join(','))}`
+  return authenticatedAssetUrl(`/api/images/${imageId}/comparison/download${params}`)
 }
 
 export async function streamTitleMessage(conversationId, payload, onChunk) {

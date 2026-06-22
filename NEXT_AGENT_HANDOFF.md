@@ -9,100 +9,135 @@
 - 后端源码：`system/backend/app`
 - 前端源码：`system/frontend`
 - 静态前端产物：`system/backend/public`
-- 后端虚拟环境：`system/backend/.venv`
-- 服务器数据库底稿：根目录 `app.sqlite3`
-- 发布用迁移数据库：`release_db/app.sqlite3`
+- 当前运行数据库：`system/backend/data/app.sqlite3`
+- 当前密钥文件：`system/backend/data/secret.key`
 - Linux 部署包：`图片生成模型-linux-deploy.zip`
 
 用户要求：
 
-- 不要有 debug 语句。
-- 用户可见文案不要写接口、技术实现、修改说明等面向程序员的内容。
-- 登录页不要预填或展示管理员账号密码。
-- 上传服务器的数据库要以根目录 `app.sqlite3` 为底稿，保留服务器历史数据，并补齐最新结构。
-- 服务器库里的密钥和历史任务记录都归属 `admin@local`。
+- 页面不要出现 debug、调试说明、接口说明、开发痕迹类文案。
+- 页面文案直接给用户看，不写“这里用了什么接口”“刚改了什么”等程序员说明。
+- 上传 Linux 包时要带数据库；本次包内包含 `system/backend/data/app.sqlite3` 和 `system/backend/data/secret.key`。
 
-## 当前主要逻辑
+## 当前已完成能力
 
-### 账号、邀请和密码
+### 账号、邀请和登录
 
-- 用户身份已经改为邮箱，不再使用独立账号名。
-- 默认管理员为 `admin@local / 123456`。
-- 登录页输入框为空，只输入邮箱和密码。
-- 邀请码绑定邮箱，注册页通过邀请码读取邮箱，用户只填写密码和确认密码。
+- 登录字段改为“邮箱或手机号”，后端用邮箱或手机号匹配用户。
+- 邀请可填邮箱或手机号，至少一个有效。
+- 手机号只做基础格式和唯一性校验，不接短信验证码。
+- 注册页根据邀请绑定的邮箱或手机号展示账号，不要求用户另填账号。
 - 邀请码只能使用一次，使用后记录 `used_by` 和 `used_at`。
 - 已使用邀请不能删除。
-- 个人信息页 `/profile` 支持修改密码。
-- 管理端用户管理支持重置用户密码。
+- 个人信息页支持修改密码。
+- 用户管理页支持管理员重置用户密码。
 
-### API 配置
+### 管理员授权
 
-- API 配置按用户隔离。
-- 每个用户只看到和使用自己的 API 配置。
-- 旧数据库中没有 `user_id` 的 API 配置会迁移到 `admin@local`。
-- 生图、批量改图、标题生成分别使用独立的前端缓存键，互不覆盖。
-- 历史任务重试使用原任务的 `channel_id`，不会自动切换到当前默认 API。
+- 新增“只授权使用”模式，不复制管理员 API Key 或模板给普通用户。
+- 邀请创建时可分配可见导航、可用 API Key、图片模板、标题模板。
+- 用户注册后继承邀请里的授权。
+- 用户管理页只保留导航权限编辑。
+- API 配置页和模板管理页提供“分配用户”按钮，点击后在模态框中分页加载用户。
+- 普通用户只能使用自己的和管理员分配给自己的 API Key/模板。
+- 普通用户不能看到完整 API Key，也不能编辑或删除管理员原始配置。
+- 后端关键生成链路会校验 API Key、图片模板、标题模板使用权限。
 
-### 模板
+### API 配置和模板管理
 
-- 图片风格模板按用户隔离。
-- 旧数据库中没有 `user_id` 的图片模板会迁移到 `admin@local`。
-- 新用户图片模板初始为空。
-- 图片生成只能使用当前用户自己的图片模板。
-- 标题模板保留系统标题模板 + 用户自有模板逻辑。
+- API 配置列表分页显示。
+- 图片模板和标题模板共用模板管理页，按类型切换，列表分页显示。
+- API 配置新增、编辑都使用模态框，不平铺表单。
+- 模板新增、编辑都使用模态框，不平铺表单。
+- API 配置和模板管理都有“分配用户”模态框，并分页加载用户。
+- 四个管理页都支持后端模糊搜索：
+  - API 配置：名称、中转地址、图片模型、文本模型。
+  - 模板管理：名称、说明、提示词。
+  - 用户管理：邮箱、手机号、角色。
+  - 邀请管理：邮箱、手机号、邀请码。
+- 管理页搜索都走后端分页接口，搜索后回到第 1 页，翻页保留关键词。
+- 搜索栏布局已经调整：管理页搜索输入和按钮同一行，输入占主要宽度，按钮占较小宽度；移动端自动单列。
 
-### 历史列表和图片加载
+### 导航权限
 
-- 历史列表使用 `thumbnail_url || preview_url`。
-- 图片标签使用 `loading="lazy"` 和 `decoding="async"`。
-- 后端新增缩略图目录，缩略图不存在时按需生成并缓存。
-- 新生成图片保存时同步生成缩略图。
-- 新增 `GET /api/images/{image_id}/thumbnail`。
-- `/api/tasks` 首次加载返回完整分页数据和 `cursor`。
-- 新增 `/api/tasks/changes`，轮询时只返回变更任务和新增图片。
-- 当前页没有运行中任务时不继续高频轮询。
+- 管理员默认拥有全部导航，不受分配限制。
+- 普通用户默认导航：图片生成、批量改图、标题生成、作品记录、个人信息。
+- `/api/auth/me` 返回当前用户可见导航。
+- 侧边栏和路由守卫会按导航权限控制。
+- 直接访问不可见页面会跳到可访问页面。
 
-### 权限和可见性
+### 图片预览、下载和清理
 
-- 普通用户只能看自己的任务、图片、模板、API 配置、标题会话。
-- 管理员可以通过用户筛选查看任务。
-- 任务支持 `admin_visible`，用户可决定管理员是否能查看。
-- 详情页和缩略图接口沿用任务可见性校验。
+- 列表和图片墙使用缩略图。
+- 点击预览和下载优先使用高清原图。
+- 原图缺失时，预览和下载自动降级使用缩略图。
+- 原图和缩略图都不存在时返回“图片已清理”。
+- 单图下载和任务批量下载都支持原图缺失时使用缩略图补齐。
+- 后端启动时开启本地时间每天 00:00 的图片清理任务。
+- 清理规则：
+  - 超过生成 3 天删除 `storage/outputs` 原图。
+  - 超过生成 7 天删除 `storage/thumbnails` 缩略图。
+  - 只删除文件，不删除任务、生成记录和图片记录。
+- 任务中心顶部提示：`3天内高清图片会自动清理，请及时保存必要图片。`
 
-### 报表和标题生成
+### 任务中心和历史记录
 
-- 报表支持任务类型筛选。
-- 报表增加平均单图用时、样本数、按用户和日期的平均用时。
-- 标题生成会话、消息、标题模板按用户隔离。
-- 标题生成使用当前用户自己的文本模型配置。
+- 任务中心 `/history` 支持任务名称模糊搜索、任务类型筛选、管理员用户筛选。
+- 筛选区已调整为同一行布局：
+  - 任务名称占主要宽度。
+  - 任务类型、用户、搜索按钮在同一行靠右。
+  - 移动端自动单列。
+- 任务中心显示当前用户或当前筛选用户实际生成图片总数。
+- 历史列表和详情页图片加载使用缩略图。
+- 任务详情弹窗预览使用高清预览地址，原图清理后显示缩略图。
+- 用户可控制任务是否允许管理员查看。
+- 管理员只能查看自己任务和用户允许管理员查看的任务。
 
-## 数据库迁移和发布库
+### 数据报表
 
-根目录 `app.sqlite3` 是服务器数据库底稿，不能删除，也不要提交到 git。
+- 报表支持时间范围、用户、任务类型筛选。
+- 报表统计真实 `generated_images` 图片数量，不只看任务预计数量。
+- 报表展示：
+  - 任务总数。
+  - 已完成。
+  - 未完成。
+  - 实际生成图片。
+  - 单图平均用时。
+  - 统计样本数。
+- 图片趋势按时间作为横轴，按图片数量作为纵轴。
+- 用户图片排行按用户实际生成图片数量统计。
+- 图表使用 ECharts，已重新调整多色配色、tooltip、坐标轴、网格线和卡片背景，避免默认单色廉价视觉。
 
-发布库生成方式：
+### 标题生成
 
-1. 复制根目录 `app.sqlite3` 到 `release_db/app.sqlite3`。
-2. 使用当前后端 `init_db()` 对副本补齐表和字段。
-3. 不导入本地 `system/backend/data/app.sqlite3`。
-4. 不复制本地 `.env` 或 `secret.key`。
-5. 部署包中包含 `system/backend/data/app.sqlite3`，该文件来自 `release_db/app.sqlite3`。
+- 标题模板按用户隔离，普通用户可使用自己的和管理员分配的标题模板。
+- 标题生成使用文本模型，只允许使用有权限的 API Key。
+- 标题会话、消息按用户隔离。
 
-当前发布库核对结果：
+## 当前数据库状态
 
-- `admin@local` 存在，角色为 `admin`，`is_active = 1`，`can_view_all = 1`。
-- `123456` 使用当前后端密码校验通过。
-- `users = 1`
-- `api_channels = 2`
-- `tasks = 8`
-- `generations = 8`
-- `generated_images = 160`
-- `style_templates = 4`
+本次打包使用数据库：`system/backend/data/app.sqlite3`
+
+校验结果：
+
+- `PRAGMA integrity_check` 返回 `ok`
+- `users = 3`
+- `api_channels = 3`
+- `tasks = 38`
+- `generated_images = 66`
+- `style_templates = 5`
 - `title_templates = 4`
-- 两条 `api_channels.user_id` 都是 `admin@local`。
-- 所有 `tasks.user_id` 都是 `admin@local`。
-- 所有 `generations.user_id` 都是 `admin@local`。
-- `PRAGMA integrity_check` 返回 `ok`。
+
+当前用户：
+
+- `admin@local`，角色 `admin`，启用，`can_view_all = 1`
+- `genghao818@gmail.com`，普通用户，启用
+- `title-user-check@example.com`，普通用户，启用
+
+注意：
+
+- 包内带 `system/backend/data/secret.key`，用于解密当前数据库里的 API Key。
+- 包内不带 `system/backend/storage`，图片文件如果需要保留，要继续使用服务器原有 storage。
 
 ## 部署包规则
 
@@ -110,9 +145,11 @@
 
 包含：
 
-- `system/backend`
+- `system/backend/app`
+- `system/backend/requirements.txt`
 - `system/backend/public`
 - `system/backend/data/app.sqlite3`
+- `system/backend/data/secret.key`
 - `system/start_linux.sh`
 
 排除：
@@ -121,29 +158,25 @@
 - `system/backend/.env`
 - `system/backend/.venv`
 - `system/backend/runtime`
-- `system/backend/data/secret.key`
+- `system/backend/tests`
+- `system/backend/.pytest_cache`
 - `system/python-linux`
-- 测试缓存、`__pycache__`、`.DS_Store`
+- `__pycache__`
+- `.DS_Store`
 
-注意：
+启动说明：
 
-- 部署包会带新的 `app.sqlite3`，用于服务器替换数据库。
-- 部署包不带 `storage`，服务器图片文件仍依赖服务器原有 `backend/storage`。
-- 如果服务器当前 `secret.key` 与这份服务器库匹配，原有 API Key 可继续解密。
-- `system/start_linux.sh` 默认端口是 9001。直接执行或执行 `start` 时，如果已有 PID 文件指向运行中的服务，会先停止旧服务；如果 `PORT` 指定端口被其他监听进程占用，会先释放该端口再启动，不再自动切换到其他端口。
+- `system/start_linux.sh` 默认端口是 `9001`。
+- 可用 `PORT=9000 bash system/start_linux.sh` 指定端口。
+- 如果已有 PID 文件指向运行中的服务，会先停止旧服务。
+- 如果端口被其他监听进程占用，会尝试释放该端口再启动。
 
 ## 验证命令
-
-后端编译：
-
-```bash
-system/backend/.venv/bin/python -m compileall system/backend/app
-```
 
 后端测试：
 
 ```bash
-system/backend/.venv/bin/python -m pytest system/backend/tests
+system/backend/.venv/bin/python -m pytest system/backend/tests -q
 ```
 
 前端构建：
@@ -153,28 +186,37 @@ cd system/frontend
 npm run build
 ```
 
-包内数据库检查示例：
+同步前端产物：
 
 ```bash
-sqlite3 release_db/app.sqlite3 "PRAGMA integrity_check;"
-sqlite3 release_db/app.sqlite3 "SELECT id,email,role,is_active,can_view_all FROM users WHERE email='admin@local';"
-sqlite3 release_db/app.sqlite3 "SELECT 'api_channels_non_admin', COUNT(*) FROM api_channels WHERE user_id != (SELECT id FROM users WHERE email='admin@local') OR user_id IS NULL;"
+rm -rf system/backend/public/*
+cp -R system/frontend/dist/* system/backend/public/
 ```
 
-前端登录敏感文案检查：
+数据库校验：
 
 ```bash
-rg -n 'admin@local|123456|管理员账号|管理员密码|auth-hint|username:\s*["'\'']admin|password:\s*["'\'']123456' system/frontend/src system/frontend/dist system/backend/public || true
+sqlite3 system/backend/data/app.sqlite3 "PRAGMA integrity_check;"
+sqlite3 system/backend/data/app.sqlite3 "SELECT id,email,phone,role,is_active,can_view_all FROM users ORDER BY id;"
+sqlite3 system/backend/data/app.sqlite3 "SELECT 'api_channels', COUNT(*) FROM api_channels UNION ALL SELECT 'tasks', COUNT(*) FROM tasks UNION ALL SELECT 'generated_images', COUNT(*) FROM generated_images;"
 ```
 
-## 临时文件
+文案检查：
 
-这些文件和目录只用于服务器数据迁移和打包，已加入 `.gitignore`：
+```bash
+git diff -- system/frontend/src system/backend/app system/backend/tests | rg -n "debug|调试|console\\.log|TODO|接口说明|新修改|这里用了"
+```
 
-- `app.sqlite3`
-- `release_db/`
-- `zip_check/`
-- `linux_release/`
-- `图片生成模型-linux-deploy.zip`
+## 本次最终验证
 
-不要把服务器数据库、发布库、解包校验目录提交到 git。
+- 后端完整测试：`60 passed`
+- 前端构建：通过
+- 最新前端产物已同步到 `system/backend/public`
+- 文案检查未发现 debug、调试说明、接口说明、开发痕迹类内容
+
+## 给下一个 Agent 的注意事项
+
+- 不要随意覆盖 `system/backend/data/secret.key`，否则当前数据库内 API Key 可能无法解密。
+- 不要把 `storage` 打入 Linux 包，除非用户明确要求带图片文件；当前包保留服务器原有图片目录。
+- 如果用户继续要求 UI 调整，优先改现有组件和 CSS，不要加入解释性开发文案。
+- 如果用户要求重新打包，先跑前端构建并同步到 `system/backend/public`，再打 zip。

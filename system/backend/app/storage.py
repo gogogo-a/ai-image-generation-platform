@@ -61,6 +61,10 @@ async def save_upload(upload: UploadFile, folder: Path) -> Path:
     filename = f"{uuid4().hex}-{_safe_name(upload.filename)}{suffix}"
     path = folder / filename
     path.write_bytes(content)
+    try:
+        ensure_thumbnail(path)
+    except Exception:
+        pass
     return path
 
 
@@ -87,6 +91,10 @@ def save_output_from_bytes(value: bytes, image_id: str, suffix: str = ".png") ->
 
 def thumbnail_path_for(source_path: Path) -> Path:
     return THUMBNAIL_DIR / f"{source_path.stem}.webp"
+
+
+def existing_thumbnail_path_for(source_path: Path) -> Path:
+    return thumbnail_path_for(source_path)
 
 
 def ensure_thumbnail(source_path: Path) -> Path:

@@ -35,59 +35,67 @@ export const routes = [
     path: '/dashboard',
     name: 'dashboard',
     component: DashboardView,
-    meta: { admin: true },
+    meta: { admin: true, navKey: 'dashboard' },
   },
   {
     path: '/generate',
     name: 'generate',
     component: GenerateView,
+    meta: { navKey: 'generate' },
   },
   {
     path: '/batch-image',
     name: 'batch-image',
     component: BatchImageView,
+    meta: { navKey: 'batch-image' },
   },
   {
     path: '/titles',
     name: 'titles',
     component: TitleWorkbenchView,
+    meta: { navKey: 'titles' },
   },
   {
     path: '/history',
     name: 'history',
     component: HistoryView,
+    meta: { navKey: 'history' },
   },
   {
     path: '/history/:id',
     name: 'task-detail',
     component: TaskDetailView,
+    meta: { navKey: 'history' },
   },
   {
     path: '/templates',
     name: 'templates',
     component: TemplateManageView,
+    meta: { navKey: 'templates' },
   },
   {
     path: '/profile',
     name: 'profile',
     component: ProfileView,
+    meta: { navKey: 'profile' },
   },
   {
     path: '/settings',
     name: 'api',
     component: ApiConfigView,
+    meta: { navKey: 'api' },
   },
   {
     path: '/users',
     name: 'users',
     component: UserManageView,
-    meta: { admin: true },
+    meta: { admin: true, navKey: 'users' },
   },
   {
     path: '/invites',
     name: 'invites',
     component: InviteManageView,
-    meta: { admin: true },
+    meta: { admin: true, navKey: 'invites' },
   },
 ]
 
@@ -121,5 +129,12 @@ router.beforeEach(async (to) => {
   }
   if (!user) return { name: 'login', query: { redirect: to.fullPath } }
   if (to.meta.admin && user.role !== 'admin') return { name: 'generate' }
+  if (user.role !== 'admin' && to.meta.navKey) {
+    const allowed = new Set(user.nav_items || [])
+    if (!allowed.has(to.meta.navKey)) {
+      const fallback = routes.find((route) => route.meta?.navKey && allowed.has(route.meta.navKey))
+      return fallback ? { name: fallback.name } : { name: 'profile' }
+    }
+  }
   return true
 })

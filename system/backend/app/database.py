@@ -20,6 +20,20 @@ DEFAULT_MODEL = "gpt-image-2"
 DEFAULT_TEXT_MODEL = "gpt-5.5"
 DEFAULT_MAX_BATCH_SIZE = 5
 MODEL_TYPES = {"image", "text", "unknown"}
+NAV_ITEMS = {
+    "dashboard",
+    "generate",
+    "batch-image",
+    "titles",
+    "history",
+    "templates",
+    "api",
+    "profile",
+    "users",
+    "invites",
+}
+DEFAULT_USER_NAV_ITEMS = ["generate", "batch-image", "titles", "history", "profile"]
+ADMIN_NAV_ITEMS = ["dashboard", *DEFAULT_USER_NAV_ITEMS[:-1], "templates", "api", "profile", "users", "invites"]
 
 load_dotenv(BACKEND_ROOT / ".env")
 
@@ -66,10 +80,11 @@ def _migrate_users_to_email_identity(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE users RENAME TO users_legacy")
     conn.execute(
         """
-        CREATE TABLE users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            email TEXT NOT NULL UNIQUE,
-            password_hash TEXT NOT NULL,
+            CREATE TABLE users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT NOT NULL UNIQUE,
+                phone TEXT UNIQUE,
+                password_hash TEXT NOT NULL,
             role TEXT NOT NULL DEFAULT 'user',
             is_active INTEGER NOT NULL DEFAULT 1,
             can_view_all INTEGER NOT NULL DEFAULT 0,
@@ -87,8 +102,8 @@ def _migrate_users_to_email_identity(conn: sqlite3.Connection) -> None:
         conn.execute(
             """
             INSERT INTO users
-                (id, email, password_hash, role, is_active, can_view_all, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (id, email, phone, password_hash, role, is_active, can_view_all, created_at, updated_at)
+            VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?)
             """,
             (
                 row["id"],
@@ -204,6 +219,56 @@ def dump_channel_models(models) -> str:
     return json.dumps(normalize_channel_models(models), ensure_ascii=False)
 
 
+def dump_json_list(values) -> str:
+    return json.dumps(list(values or []), ensure_ascii=False)
+
+
+def load_json_list(raw: str | None) -> list:
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    return parsed if isinstance(parsed, list) else []
+
+
+def normalize_nav_items(values) -> list[str]:
+    cleaned = []
+    seen = set()
+    for value in values or []:
+        item = str(value).strip()
+        if item in NAV_ITEMS and item not in seen:
+            seen.add(item)
+            cleaned.append(item)
+    return cleaned or list(DEFAULT_USER_NAV_ITEMS)
+
+
+def normalize_int_ids(values) -> list[int]:
+    cleaned = []
+    seen = set()
+    for value in values or []:
+        try:
+            item = int(value)
+        except (TypeError, ValueError):
+            continue
+        if item > 0 and item not in seen:
+            seen.add(item)
+            cleaned.append(item)
+    return cleaned
+
+
+def normalize_keys(values) -> list[str]:
+    cleaned = []
+    seen = set()
+    for value in values or []:
+        item = str(value or "").strip()
+        if item and item not in seen:
+            seen.add(item)
+            cleaned.append(item)
+    return cleaned
+
+
 def title_template_seed() -> list[tuple[str, str, str, str]]:
     return [
         (
@@ -257,6 +322,7 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 email TEXT NOT NULL UNIQUE,
+                phone TEXT UNIQUE,
                 password_hash TEXT NOT NULL,
                 role TEXT NOT NULL DEFAULT 'user',
                 is_active INTEGER NOT NULL DEFAULT 1,
@@ -276,6 +342,7 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS invites (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 email TEXT NOT NULL,
+                phone TEXT,
                 code TEXT NOT NULL UNIQUE,
                 is_used INTEGER NOT NULL DEFAULT 0,
                 used_by INTEGER,
@@ -283,8 +350,47 @@ def init_db() -> None:
                 created_at TEXT NOT NULL,
                 used_at TEXT,
                 expires_at TEXT,
+                nav_items_json TEXT NOT NULL DEFAULT '[]',
+                api_channel_ids_json TEXT NOT NULL DEFAULT '[]',
+                image_template_keys_json TEXT NOT NULL DEFAULT '[]',
+                title_template_keys_json TEXT NOT NULL DEFAULT '[]',
                 FOREIGN KEY(used_by) REFERENCES users(id) ON DELETE SET NULL,
                 FOREIGN KEY(created_by) REFERENCES users(id) ON DELETE SET NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS user_nav_grants (
+                user_id INTEGER NOT NULL,
+                nav_item TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY(user_id, nav_item),
+                FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS user_api_channel_grants (
+                user_id INTEGER NOT NULL,
+                channel_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY(user_id, channel_id),
+                FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+                FOREIGN KEY(channel_id) REFERENCES api_channels(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS user_image_template_grants (
+                user_id INTEGER NOT NULL,
+                template_key TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY(user_id, template_key),
+                FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+                FOREIGN KEY(template_key) REFERENCES style_templates(key) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS user_title_template_grants (
+                user_id INTEGER NOT NULL,
+                template_key TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY(user_id, template_key),
+                FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+                FOREIGN KEY(template_key) REFERENCES title_templates(key) ON DELETE CASCADE
             );
 
             CREATE TABLE IF NOT EXISTS generations (
@@ -451,6 +557,12 @@ def init_db() -> None:
             """
         )
         _add_column(conn, "api_channels", "user_id", "INTEGER")
+        _add_column(conn, "users", "phone", "TEXT")
+        _add_column(conn, "invites", "phone", "TEXT")
+        _add_column(conn, "invites", "nav_items_json", "TEXT NOT NULL DEFAULT '[]'")
+        _add_column(conn, "invites", "api_channel_ids_json", "TEXT NOT NULL DEFAULT '[]'")
+        _add_column(conn, "invites", "image_template_keys_json", "TEXT NOT NULL DEFAULT '[]'")
+        _add_column(conn, "invites", "title_template_keys_json", "TEXT NOT NULL DEFAULT '[]'")
         _add_column(conn, "api_channels", "text_model", f"TEXT NOT NULL DEFAULT '{DEFAULT_TEXT_MODEL}'")
         _add_column(conn, "api_channels", "models_json", "TEXT NOT NULL DEFAULT '[]'")
         _add_column(conn, "api_channels", "models_updated_at", "TEXT")
@@ -613,6 +725,81 @@ def row_to_channel(row: sqlite3.Row, include_secret: bool = False) -> dict:
     return data
 
 
+def user_nav_items(user_id: int, role: str | None = None) -> list[str]:
+    if role == "admin":
+        return list(ADMIN_NAV_ITEMS)
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT nav_item FROM user_nav_grants WHERE user_id = ? ORDER BY rowid ASC",
+            (user_id,),
+        ).fetchall()
+    return normalize_nav_items([row["nav_item"] for row in rows])
+
+
+def set_user_grants(
+    user_id: int,
+    *,
+    nav_items=None,
+    api_channel_ids=None,
+    image_template_keys=None,
+    title_template_keys=None,
+    conn: sqlite3.Connection | None = None,
+) -> None:
+    own_conn = conn is None
+    active_conn = conn or connect()
+    try:
+        now = now_iso()
+        if nav_items is not None:
+            active_conn.execute("DELETE FROM user_nav_grants WHERE user_id = ?", (user_id,))
+            active_conn.executemany(
+                "INSERT INTO user_nav_grants (user_id, nav_item, created_at) VALUES (?, ?, ?)",
+                [(user_id, item, now) for item in normalize_nav_items(nav_items)],
+            )
+        if api_channel_ids is not None:
+            active_conn.execute("DELETE FROM user_api_channel_grants WHERE user_id = ?", (user_id,))
+            active_conn.executemany(
+                "INSERT INTO user_api_channel_grants (user_id, channel_id, created_at) VALUES (?, ?, ?)",
+                [(user_id, item, now) for item in normalize_int_ids(api_channel_ids)],
+            )
+        if image_template_keys is not None:
+            active_conn.execute("DELETE FROM user_image_template_grants WHERE user_id = ?", (user_id,))
+            active_conn.executemany(
+                "INSERT INTO user_image_template_grants (user_id, template_key, created_at) VALUES (?, ?, ?)",
+                [(user_id, item, now) for item in normalize_keys(image_template_keys)],
+            )
+        if title_template_keys is not None:
+            active_conn.execute("DELETE FROM user_title_template_grants WHERE user_id = ?", (user_id,))
+            active_conn.executemany(
+                "INSERT INTO user_title_template_grants (user_id, template_key, created_at) VALUES (?, ?, ?)",
+                [(user_id, item, now) for item in normalize_keys(title_template_keys)],
+            )
+    finally:
+        if own_conn:
+            active_conn.close()
+
+
+def user_grants(user_id: int, role: str | None = None) -> dict:
+    with connect() as conn:
+        api_rows = conn.execute(
+            "SELECT channel_id FROM user_api_channel_grants WHERE user_id = ? ORDER BY rowid ASC",
+            (user_id,),
+        ).fetchall()
+        image_rows = conn.execute(
+            "SELECT template_key FROM user_image_template_grants WHERE user_id = ? ORDER BY rowid ASC",
+            (user_id,),
+        ).fetchall()
+        title_rows = conn.execute(
+            "SELECT template_key FROM user_title_template_grants WHERE user_id = ? ORDER BY rowid ASC",
+            (user_id,),
+        ).fetchall()
+    return {
+        "nav_items": user_nav_items(user_id, role),
+        "api_channel_ids": [row["channel_id"] for row in api_rows],
+        "image_template_keys": [row["template_key"] for row in image_rows],
+        "title_template_keys": [row["template_key"] for row in title_rows],
+    }
+
+
 def dump_path_list(paths) -> str:
     return json.dumps([str(path) for path in paths], ensure_ascii=False)
 
@@ -651,6 +838,18 @@ def get_active_channel(user_id: int) -> dict | None:
                 "SELECT * FROM api_channels WHERE user_id = ? ORDER BY id DESC LIMIT 1",
                 (user_id,),
             ).fetchone()
+        if not row:
+            row = conn.execute(
+                """
+                SELECT a.*
+                FROM api_channels a
+                JOIN user_api_channel_grants g ON g.channel_id = a.id
+                WHERE g.user_id = ?
+                ORDER BY a.is_active DESC, a.id DESC
+                LIMIT 1
+                """,
+                (user_id,),
+            ).fetchone()
         return row_to_channel(row, include_secret=True) if row else None
 
 
@@ -670,21 +869,32 @@ def row_to_template(row: sqlite3.Row) -> dict:
 
 
 def list_style_templates(user_id: int, active_only: bool = False) -> list[dict]:
-    sql = "SELECT * FROM style_templates WHERE template_type = 'image' AND user_id = ?"
+    sql = """
+        SELECT DISTINCT s.*
+        FROM style_templates s
+        LEFT JOIN user_image_template_grants g ON g.template_key = s.key AND g.user_id = ?
+        WHERE s.template_type = 'image' AND (s.user_id = ? OR g.user_id IS NOT NULL)
+    """
     params: list = [user_id]
+    params.append(user_id)
     if active_only:
-        sql += " AND is_active = 1"
-    sql += " ORDER BY created_at ASC"
+        sql += " AND s.is_active = 1"
+    sql += " ORDER BY s.created_at ASC"
     with connect() as conn:
         rows = conn.execute(sql, params).fetchall()
     return [row_to_template(row) for row in rows]
 
 
 def get_style_template(key: str, user_id: int, active_only: bool = False) -> dict | None:
-    sql = "SELECT * FROM style_templates WHERE key = ? AND user_id = ? AND template_type = 'image'"
-    params: list = [key, user_id]
+    sql = """
+        SELECT DISTINCT s.*
+        FROM style_templates s
+        LEFT JOIN user_image_template_grants g ON g.template_key = s.key AND g.user_id = ?
+        WHERE s.key = ? AND s.template_type = 'image' AND (s.user_id = ? OR g.user_id IS NOT NULL)
+    """
+    params: list = [user_id, key, user_id]
     if active_only:
-        sql += " AND is_active = 1"
+        sql += " AND s.is_active = 1"
     with connect() as conn:
         row = conn.execute(sql, params).fetchone()
     return row_to_template(row) if row else None

@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 from io import BytesIO
+import math
 from pathlib import Path
+from urllib.parse import quote
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
+from PIL import Image, ImageOps
 
 from ..database import connect, generation_input_paths, now_iso
 from ..dependencies import can_view_task, current_user
 from ..schemas import TaskVisibilityUpdate
-from ..storage import OUTPUT_DIR, UPLOAD_DIR, UserFacingError, ensure_thumbnail
+from ..storage import OUTPUT_DIR, UPLOAD_DIR, UserFacingError, ensure_thumbnail, thumbnail_path_for
 from ..task_runner import start_task
 from ..services.serializers import (
     generated_image_response,
@@ -124,6 +127,7 @@ async def create_batch_image(
     mode: str = Form("optimize"),
     target_language: str = Form("中文"),
     custom_prompt: str = Form(""),
+    template_key: str = Form(""),
     quality: str = Form("auto"),
     channel_id: int | None = Form(None),
     model: str = Form(""),
@@ -140,6 +144,7 @@ async def create_batch_image(
             mode=mode,
             target_language=target_language,
             custom_prompt=custom_prompt,
+            template_key=template_key,
             quality=quality,
             channel_id=channel_id,
             model=model,
@@ -162,20 +167,30 @@ def list_tasks(
     user: dict = Depends(current_user),
 ) -> dict:
     response_cursor = _current_cursor()
-    where, params = _task_filter(user)
+    where, params = _task_filter(user, "t")
     if task_type:
-        where += " AND task_type = ?"
+        where += " AND t.task_type = ?"
         params.append(task_type)
     clean_keyword = keyword.strip()
     if clean_keyword:
-        where += " AND task_name LIKE ?"
+        where += " AND t.task_name LIKE ?"
         params.append(f"%{clean_keyword}%")
     if user_id and (user["role"] == "admin" or user.get("can_view_all")):
-        where += " AND user_id = ?"
+        where += " AND t.user_id = ?"
         params.append(user_id)
     offset = (page - 1) * page_size
     with connect() as conn:
         total = conn.execute(f"SELECT COUNT(*) AS total FROM tasks t WHERE {where}", params).fetchone()["total"]
+        image_total = conn.execute(
+            f"""
+            SELECT COUNT(gi.id) AS total
+            FROM generated_images gi
+            JOIN generations g ON g.id = gi.generation_id
+            JOIN tasks t ON t.id = g.task_id
+            WHERE {where}
+            """,
+            params,
+        ).fetchone()["total"]
         rows = conn.execute(
             f"""
             SELECT t.*, u.email AS owner_name
@@ -220,7 +235,14 @@ def list_tasks(
                     current_items=[run_item_response(item) for item in run_rows],
                 )
             )
-    return {"items": items, "total": total, "page": page, "page_size": page_size, "cursor": response_cursor}
+    return {
+        "items": items,
+        "total": total,
+        "image_total": image_total or 0,
+        "page": page,
+        "page_size": page_size,
+        "cursor": response_cursor,
+    }
 
 
 @router.put("/tasks/{task_id}/visibility")
@@ -523,10 +545,157 @@ def _image_row_for_access(image_id: str, user: dict):
 def image_file_response(image_id: str, download: bool, user: dict) -> FileResponse:
     row = _image_row_for_access(image_id, user)
     path = Path(row["storage_path"])
-    if not path.exists() or OUTPUT_DIR not in path.resolve().parents:
+    if OUTPUT_DIR not in path.resolve().parents:
         raise HTTPException(status_code=404, detail="图片不存在。")
+    if not path.exists():
+        path = thumbnail_path_for(path)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="图片已清理。")
     disposition = "attachment" if download else "inline"
-    return FileResponse(path, filename=row["filename"], media_type="image/png", content_disposition_type=disposition)
+    media_type = "image/webp" if path.suffix.lower() == ".webp" else "image/png"
+    return FileResponse(path, filename=path.name if path.suffix == ".webp" else row["filename"], media_type=media_type, content_disposition_type=disposition)
+
+
+def _open_rgb_image(path: Path) -> Image.Image:
+    image = Image.open(path)
+    image = ImageOps.exif_transpose(image)
+    if image.mode not in {"RGB", "RGBA"}:
+        image = image.convert("RGB")
+    if image.mode == "RGBA":
+        background = Image.new("RGB", image.size, (255, 255, 255))
+        background.paste(image, mask=image.getchannel("A"))
+        image = background
+    return image.convert("RGB")
+
+
+def _fit_image(image: Image.Image, box: tuple[int, int], background: tuple[int, int, int]) -> Image.Image:
+    width, height = box
+    scale = min(width / image.width, height / image.height)
+    fitted_size = (
+        max(1, int(image.width * scale)),
+        max(1, int(image.height * scale)),
+    )
+    fitted = image.resize(fitted_size, Image.Resampling.LANCZOS)
+    canvas = Image.new("RGB", (width, height), background)
+    x = (width - fitted.width) // 2
+    y = (height - fitted.height) // 2
+    canvas.paste(fitted, (x, y))
+    return canvas
+
+
+def _input_indexes(value: str, total: int) -> list[int]:
+    indexes = []
+    for item in value.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            index = int(item)
+        except ValueError:
+            continue
+        if 0 <= index < total and index not in indexes:
+            indexes.append(index)
+    return indexes or ([0] if total else [])
+
+
+def _comparison_filename(filename: str) -> str:
+    path = Path(filename)
+    stem = path.stem or "image"
+    return f"{stem}-对比图.png"
+
+
+def _download_header(filename: str) -> str:
+    fallback = "".join(ch if ch.isascii() and ch not in {'"', "\\"} else "-" for ch in filename) or "download.png"
+    return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(filename)}"
+
+
+def _generated_image_path(row) -> Path:
+    path = Path(row["storage_path"])
+    if OUTPUT_DIR not in path.resolve().parents:
+        raise HTTPException(status_code=404, detail="图片不存在。")
+    if path.exists():
+        return path
+    thumbnail_path = thumbnail_path_for(path)
+    if thumbnail_path.exists():
+        return thumbnail_path
+    raise HTTPException(status_code=404, detail="图片已清理。")
+
+
+def _comparison_canvas(input_images: list[Image.Image], output_image: Image.Image) -> Image.Image:
+    background = (248, 250, 252)
+    line = (226, 232, 240)
+    gap = 18
+    padding = 24
+    panel_width = 720
+    panel_height = 720
+    total_width = padding * 2 + panel_width * 2 + gap
+    total_height = padding * 2 + panel_height
+    canvas = Image.new("RGB", (total_width, total_height), background)
+    canvas.paste(_input_panel(input_images, (panel_width, panel_height), background), (padding, padding))
+    divider_x = padding + panel_width + gap // 2
+    canvas.paste(Image.new("RGB", (2, panel_height), line), (divider_x, padding))
+    canvas.paste(_fit_image(output_image, (panel_width, panel_height), (255, 255, 255)), (padding + panel_width + gap, padding))
+    return canvas
+
+
+def _input_panel(images: list[Image.Image], box: tuple[int, int], background: tuple[int, int, int]) -> Image.Image:
+    width, height = box
+    panel = Image.new("RGB", (width, height), (255, 255, 255))
+    count = len(images)
+    if count <= 1:
+        return _fit_image(images[0], box, (255, 255, 255))
+    columns = 2 if count > 1 else 1
+    rows = math.ceil(count / columns)
+    gap = 12
+    cell_width = (width - gap * (columns - 1)) // columns
+    cell_height = (height - gap * (rows - 1)) // rows
+    for index, image in enumerate(images):
+        row = index // columns
+        column = index % columns
+        x = column * (cell_width + gap)
+        y = row * (cell_height + gap)
+        panel.paste(_fit_image(image, (cell_width, cell_height), background), (x, y))
+    return panel
+
+
+@router.get("/images/{image_id}/comparison/download")
+def download_comparison_image(image_id: str, input_indexes: str = "", user: dict = Depends(current_user)):
+    row = _image_row_for_access(image_id, user)
+    with connect() as conn:
+        generation = conn.execute(
+            """
+            SELECT g.*
+            FROM generations g
+            JOIN generated_images gi ON gi.generation_id = g.id
+            WHERE gi.id = ?
+            """,
+            (image_id,),
+        ).fetchone()
+    if not generation:
+        raise HTTPException(status_code=404, detail="图片不存在。")
+    input_paths = [Path(path) for path in generation_input_paths(generation)]
+    selected_indexes = _input_indexes(input_indexes, len(input_paths))
+    selected_paths = []
+    for index in selected_indexes:
+        path = input_paths[index]
+        if path.exists() and UPLOAD_DIR in path.resolve().parents:
+            selected_paths.append(path)
+    if not selected_paths:
+        raise HTTPException(status_code=404, detail="图片不存在。")
+    generated_path = _generated_image_path(row)
+    try:
+        input_images = [_open_rgb_image(path) for path in selected_paths]
+        output_image = _open_rgb_image(generated_path)
+        comparison = _comparison_canvas(input_images, output_image)
+    except OSError as exc:
+        raise HTTPException(status_code=404, detail="图片不存在。") from exc
+    output = BytesIO()
+    comparison.save(output, format="PNG", optimize=True)
+    return StreamingResponse(
+        BytesIO(output.getvalue()),
+        media_type="image/png",
+        headers={"Content-Disposition": _download_header(_comparison_filename(row["filename"]))},
+    )
 
 
 @router.get("/generations/{generation_id}/original")
@@ -550,6 +719,25 @@ def preview_input_image(generation_id: str, index: int, user: dict = Depends(cur
     if not path.exists() or UPLOAD_DIR not in path.resolve().parents:
         raise HTTPException(status_code=404, detail="图片不存在。")
     return FileResponse(path, filename=path.name, content_disposition_type="inline")
+
+
+@router.get("/generations/{generation_id}/inputs/{index}/thumbnail")
+def preview_input_thumbnail(generation_id: str, index: int, user: dict = Depends(current_user)):
+    with connect() as conn:
+        row = _assert_generation_access(conn, generation_id, user)
+    input_paths = generation_input_paths(row)
+    if index < 0 or index >= len(input_paths):
+        raise HTTPException(status_code=404, detail="图片不存在。")
+    path = Path(input_paths[index])
+    if not path.exists() or UPLOAD_DIR not in path.resolve().parents:
+        raise HTTPException(status_code=404, detail="图片不存在。")
+    thumbnail_path = ensure_thumbnail(path)
+    return FileResponse(
+        str(thumbnail_path),
+        filename=thumbnail_path.name,
+        media_type="image/webp",
+        content_disposition_type="inline",
+    )
 
 
 @router.get("/tasks/{task_id}/images/download")
@@ -580,8 +768,13 @@ def download_task_images(task_id: str, image_ids: str = "", user: dict = Depends
     with ZipFile(archive, "w", ZIP_DEFLATED) as zip_file:
         for index, row in enumerate(rows, start=1):
             path = Path(row["storage_path"])
-            if path.exists() and OUTPUT_DIR in path.resolve().parents:
-                zip_file.write(path, f"{index:02d}-{row['filename']}")
+            if OUTPUT_DIR not in path.resolve().parents:
+                continue
+            archive_path = path if path.exists() else thumbnail_path_for(path)
+            if archive_path.exists():
+                zip_file.write(archive_path, f"{index:02d}-{archive_path.name if archive_path.suffix == '.webp' else row['filename']}")
+    if not archive.getbuffer().nbytes:
+        raise HTTPException(status_code=404, detail="没有可下载的图片。")
     archive.seek(0)
     return StreamingResponse(
         archive,
@@ -599,12 +792,14 @@ def preview_image(image_id: str, user: dict = Depends(current_user)):
 def thumbnail_image(image_id: str, user: dict = Depends(current_user)):
     row = _image_row_for_access(image_id, user)
     path = Path(row["storage_path"])
-    if not path.exists() or OUTPUT_DIR not in path.resolve().parents:
+    if OUTPUT_DIR not in path.resolve().parents:
         raise HTTPException(status_code=404, detail="图片不存在。")
     try:
-        thumbnail_path = ensure_thumbnail(path)
+        thumbnail_path = ensure_thumbnail(path) if path.exists() else thumbnail_path_for(path)
     except OSError as exc:
         raise HTTPException(status_code=404, detail="图片不存在。") from exc
+    if not thumbnail_path.exists():
+        raise HTTPException(status_code=404, detail="图片已清理。")
     return FileResponse(
         str(thumbnail_path),
         filename=thumbnail_path.name,

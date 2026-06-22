@@ -24,6 +24,24 @@ from ..text_client import stream_chat_completion
 router = APIRouter(prefix="/api/title", tags=["title"])
 
 
+def normalize_pagination(page: int = 1, page_size: int = 12) -> tuple[int, int]:
+    try:
+        normalized_page = int(page)
+    except (TypeError, ValueError):
+        normalized_page = 1
+    try:
+        normalized_page_size = int(page_size)
+    except (TypeError, ValueError):
+        normalized_page_size = 12
+    normalized_page = max(1, normalized_page)
+    normalized_page_size = min(100, max(1, normalized_page_size))
+    return normalized_page, normalized_page_size
+
+
+def keyword_like(keyword: str) -> str:
+    return f"%{(keyword or '').strip()}%"
+
+
 def _visible_chunks(text: str, size: int = 6):
     for index in range(0, len(text), size):
         yield text[index:index + size]
@@ -102,14 +120,24 @@ def _can_manage_template(row, user: dict) -> bool:
 
 
 def _template(conn, template_key: str, user: dict, active_only: bool = False):
-    filters = ["key = ?", "template_type = 'title'"]
+    filters = ["t.key = ?", "t.template_type = 'title'"]
     params: list = [template_key]
     if active_only:
-        filters.append("is_active = 1")
+        filters.append("t.is_active = 1")
     if user["role"] != "admin":
-        filters.append("(is_system = 1 OR user_id = ?)")
+        filters.append("(t.is_system = 1 OR t.user_id = ? OR g.user_id IS NOT NULL)")
         params.append(user["id"])
-    row = conn.execute(f"SELECT * FROM title_templates WHERE {' AND '.join(filters)}", params).fetchone()
+        row = conn.execute(
+            f"""
+            SELECT DISTINCT t.*
+            FROM title_templates t
+            LEFT JOIN user_title_template_grants g ON g.template_key = t.key AND g.user_id = ?
+            WHERE {' AND '.join(filters)}
+            """,
+            [user["id"], *params],
+        ).fetchone()
+    else:
+        row = conn.execute(f"SELECT * FROM title_templates t WHERE {' AND '.join(filters)}", params).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="模板不存在。")
     return row
@@ -153,19 +181,42 @@ def build_system_prompt(template_prompt: str | None, payload: TitleMessageCreate
 
 
 @router.get("/templates")
-def list_templates(user: dict = Depends(current_user)):
+def list_templates(
+    user: dict = Depends(current_user),
+    page: int = 1,
+    page_size: int = 12,
+    keyword: str = "",
+):
+    page, page_size = normalize_pagination(page, page_size)
+    offset = (page - 1) * page_size
+    clean_keyword = keyword.strip()
     if user["role"] == "admin":
-        where = "template_type = 'title'"
+        where = "t.template_type = 'title'"
         params: list = []
+        join = ""
     else:
-        where = "template_type = 'title' AND (is_system = 1 OR user_id = ?)"
-        params = [user["id"]]
+        where = "t.template_type = 'title' AND (t.is_system = 1 OR t.user_id = ? OR g.user_id IS NOT NULL)"
+        params = [user["id"], user["id"]]
+        join = "LEFT JOIN user_title_template_grants g ON g.template_key = t.key AND g.user_id = ?"
+    if clean_keyword:
+        where += " AND (t.name LIKE ? OR t.description LIKE ? OR t.prompt LIKE ?)"
+        params.extend([keyword_like(clean_keyword)] * 3)
     with connect() as conn:
-        rows = conn.execute(
-            f"SELECT * FROM title_templates WHERE {where} ORDER BY is_system DESC, updated_at DESC",
+        total = conn.execute(
+            f"SELECT COUNT(DISTINCT t.key) AS total FROM title_templates t {join} WHERE {where}",
             params,
+        ).fetchone()["total"]
+        rows = conn.execute(
+            f"""
+            SELECT DISTINCT t.*
+            FROM title_templates t {join}
+            WHERE {where}
+            ORDER BY t.is_system DESC, t.updated_at DESC
+            LIMIT ? OFFSET ?
+            """,
+            [*params, page_size, offset],
         ).fetchall()
-    return {"items": [template_response(row) for row in rows]}
+    return {"items": [template_response(row) for row in rows], "total": total, "page": page, "page_size": page_size}
 
 
 @router.post("/templates")

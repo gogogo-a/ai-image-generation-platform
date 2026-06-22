@@ -41,11 +41,49 @@ def test_unused_invite_returns_bound_email_and_used_invite_is_hidden():
 
         invite = auth_service.create_invite("User@Example.COM", {"id": 1})
 
-        assert auth_service.get_invite_info(invite["code"]) == {"email": "user@example.com"}
+        assert auth_service.get_invite_info(invite["code"]) == {
+            "email": "user@example.com",
+            "phone": "",
+            "account": "user@example.com",
+        }
 
         auth_service.register_user(invite["code"], "secret123")
 
         assert_http_error(400, lambda: auth_service.get_invite_info(invite["code"]))
+
+
+def test_phone_invite_registers_and_logs_in_with_phone():
+    with tempfile.TemporaryDirectory() as tmp:
+        modules = load_modules(tmp)
+        auth_service = modules["auth_service"]
+        schemas = importlib.import_module("app.schemas")
+
+        invite = auth_service.create_invite(schemas.InviteCreate(phone="13800138000"), {"id": 1})
+        assert auth_service.get_invite_info(invite["code"]) == {
+            "email": "",
+            "phone": "13800138000",
+            "account": "13800138000",
+        }
+
+        data = auth_service.register_user(invite["code"], "secret123")
+
+        assert data["user"]["phone"] == "13800138000"
+        assert auth_service.login_user("13800138000", "secret123")["user"]["phone"] == "13800138000"
+
+
+def test_invite_creation_rejects_existing_and_pending_phone():
+    with tempfile.TemporaryDirectory() as tmp:
+        modules = load_modules(tmp)
+        auth_service = modules["auth_service"]
+        schemas = importlib.import_module("app.schemas")
+
+        auth_service.create_invite(schemas.InviteCreate(phone="13800138001"), {"id": 1})
+        assert_http_error(400, lambda: auth_service.create_invite(schemas.InviteCreate(phone="13800138001"), {"id": 1}))
+
+        invite = auth_service.create_invite(schemas.InviteCreate(phone="13800138002"), {"id": 1})
+        auth_service.register_user(invite["code"], "secret123")
+
+        assert_http_error(400, lambda: auth_service.create_invite(schemas.InviteCreate(phone="13800138002"), {"id": 1}))
 
 
 def test_user_table_uses_email_without_username_column():
@@ -279,6 +317,108 @@ def test_admin_reset_password_allows_user_to_login_with_new_password():
 
         assert_http_error(400, lambda: auth_service.login_user("reset@example.com", "oldpass123"))
         assert auth_service.login_user("reset@example.com", "reset123")["user"]["email"] == "reset@example.com"
+
+
+def test_admin_users_can_be_searched_by_email_and_phone():
+    with tempfile.TemporaryDirectory() as tmp:
+        modules = load_modules(tmp)
+        database = modules["database"]
+        admin_controller = modules["admin_controller"]
+        now = database.now_iso()
+        with database.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO users
+                    (email, phone, password_hash, role, is_active, can_view_all, created_at, updated_at)
+                VALUES ('alpha@example.com', '13800138011', 'hash', 'user', 1, 0, ?, ?)
+                """,
+                (now, now),
+            )
+            conn.execute(
+                """
+                INSERT INTO users
+                    (email, phone, password_hash, role, is_active, can_view_all, created_at, updated_at)
+                VALUES ('beta@example.com', '13800138012', 'hash', 'user', 1, 0, ?, ?)
+                """,
+                (now, now),
+            )
+
+        by_email = admin_controller.list_users(keyword="alpha", user={"id": 1, "role": "admin"})
+        by_phone = admin_controller.list_users(keyword="38012", user={"id": 1, "role": "admin"})
+
+        assert [item["email"] for item in by_email["items"]] == ["alpha@example.com"]
+        assert [item["phone"] for item in by_phone["items"]] == ["13800138012"]
+
+
+def test_admin_can_update_user_phone_with_uniqueness_and_format_checks():
+    with tempfile.TemporaryDirectory() as tmp:
+        modules = load_modules(tmp)
+        database = modules["database"]
+        admin_controller = modules["admin_controller"]
+        now = database.now_iso()
+        with database.connect() as conn:
+            user_id = conn.execute(
+                """
+                INSERT INTO users
+                    (email, phone, password_hash, role, is_active, can_view_all, created_at, updated_at)
+                VALUES ('phone-owner@example.com', NULL, 'hash', 'user', 1, 0, ?, ?)
+                """,
+                (now, now),
+            ).lastrowid
+            conn.execute(
+                """
+                INSERT INTO users
+                    (email, phone, password_hash, role, is_active, can_view_all, created_at, updated_at)
+                VALUES ('phone-used@example.com', '13800138031', 'hash', 'user', 1, 0, ?, ?)
+                """,
+                (now, now),
+            )
+
+        updated = admin_controller.update_user(
+            user_id,
+            admin_controller.UserUpdate(phone="13800138030"),
+            {"id": 1, "role": "admin"},
+        )["item"]
+
+        assert updated["phone"] == "13800138030"
+        assert_http_error(
+            400,
+            lambda: admin_controller.update_user(
+                user_id,
+                admin_controller.UserUpdate(phone="bad-phone"),
+                {"id": 1, "role": "admin"},
+            ),
+        )
+        assert_http_error(
+            400,
+            lambda: admin_controller.update_user(
+                user_id,
+                admin_controller.UserUpdate(phone="13800138031"),
+                {"id": 1, "role": "admin"},
+            ),
+        )
+
+
+def test_admin_invites_are_paginated_and_searchable():
+    with tempfile.TemporaryDirectory() as tmp:
+        modules = load_modules(tmp)
+        auth_service = modules["auth_service"]
+        admin_controller = modules["admin_controller"]
+        schemas = importlib.import_module("app.schemas")
+
+        auth_service.create_invite("first@example.com", {"id": 1})
+        target = auth_service.create_invite(schemas.InviteCreate(phone="13800138021"), {"id": 1})
+        auth_service.create_invite("third@example.com", {"id": 1})
+
+        page = admin_controller.list_invites(page=2, page_size=2, user={"id": 1, "role": "admin"})
+        by_phone = admin_controller.list_invites(keyword="38021", user={"id": 1, "role": "admin"})
+        by_code = admin_controller.list_invites(keyword=target["code"][:8], user={"id": 1, "role": "admin"})
+
+        assert page["total"] == 3
+        assert page["page"] == 2
+        assert len(page["items"]) == 1
+        assert [item["id"] for item in by_phone["items"]] == [target["id"]]
+        assert [item["id"] for item in by_code["items"]] == [target["id"]]
 
 
 def test_used_invite_cannot_be_deleted_by_admin():

@@ -2,7 +2,7 @@
 import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Eye, RefreshCw, RotateCcw, Square } from 'lucide-vue-next'
-import { api, assetUrl } from '../api/client'
+import { api, authenticatedAssetUrl } from '../api/client'
 import { hasRuntime, runtimeListSummary, taskCardRuntimeSummary } from '../utils/taskRuntime'
 
 const showToast = inject('showToast')
@@ -11,6 +11,7 @@ const items = ref([])
 const isLoading = ref(false)
 const page = ref(1)
 const total = ref(0)
+const imageTotal = ref(0)
 const taskType = ref('')
 const keyword = ref('')
 const selectedUserId = ref('')
@@ -105,7 +106,7 @@ function previewImages(item) {
 }
 
 function previewSource(image) {
-  return assetUrl(image.thumbnail_url || image.preview_url)
+  return authenticatedAssetUrl(image.thumbnail_url || image.preview_url)
 }
 
 function taskRuntime(item) {
@@ -174,6 +175,7 @@ async function loadItems(silent = false) {
     })
     items.value = data.items || []
     total.value = data.total || items.value.length
+    imageTotal.value = data.image_total || 0
     changeCursor = data.cursor || new Date().toISOString()
     notifyTaskFailures(items.value)
     if (page.value > totalPages.value) page.value = totalPages.value
@@ -312,7 +314,13 @@ onBeforeUnmount(() => {
       </button>
     </header>
 
-    <section class="control-panel">
+    <div class="retention-banner">3天内高清图片会自动清理，请及时保存必要图片。</div>
+
+    <section class="task-summary-bar">
+      <span>{{ isAdmin && selectedUserId ? '当前用户' : '本用户' }}共生成 {{ imageTotal }} 张图片</span>
+    </section>
+
+    <section class="control-panel history-filter-panel">
       <label class="select-field history-search-field">
         <span>任务名称</span>
         <input v-model="keyword" type="search" autocomplete="off" placeholder="输入任务名称搜索" @keyup.enter="applyFilters" />

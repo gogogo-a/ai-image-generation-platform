@@ -57,7 +57,8 @@ class StyleTemplateUpdate(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    email: str = Field(min_length=1, max_length=160)
+    email: str = Field(default="", max_length=160)
+    account: str = Field(default="", max_length=160)
     password: str = Field(min_length=1, max_length=200)
 
 
@@ -72,14 +73,24 @@ class PasswordChangeRequest(BaseModel):
 
 
 class InviteCreate(BaseModel):
-    email: str = Field(min_length=3, max_length=160)
+    email: str = Field(default="", max_length=160)
+    phone: str = Field(default="", max_length=40)
+    nav_items: list[str] | None = None
+    api_channel_ids: list[int] | None = None
+    image_template_keys: list[str] | None = None
+    title_template_keys: list[str] | None = None
 
 
 class UserUpdate(BaseModel):
     is_active: bool | None = None
     can_view_all: bool | None = None
     role: str | None = Field(default=None, pattern="^(admin|user)$")
+    phone: str | None = Field(default=None, max_length=40)
     password: str | None = Field(default=None, min_length=6, max_length=200)
+    nav_items: list[str] | None = None
+    api_channel_ids: list[int] | None = None
+    image_template_keys: list[str] | None = None
+    title_template_keys: list[str] | None = None
 
 
 class TaskVisibilityUpdate(BaseModel):

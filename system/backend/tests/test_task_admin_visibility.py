@@ -155,6 +155,14 @@ class TaskAdminVisibilityTests(unittest.TestCase):
         self.assertEqual(ids, {"visible-owner-task", "visible-other-task"})
         self.assertEqual(filtered_ids, {"visible-owner-task"})
 
+    def test_task_list_counts_visible_generated_images(self):
+        self._insert_task("owner-task", 2, admin_visible=0)
+        self._insert_task("other-task", 3, admin_visible=0)
+
+        data = self.image_controller.list_tasks(page=1, page_size=12, user=self.owner)
+
+        self.assertEqual(data["image_total"], 1)
+
     def test_admin_cannot_open_private_task_resources(self):
         self._insert_task("private-task", 2, admin_visible=0)
 

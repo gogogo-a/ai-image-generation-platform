@@ -58,6 +58,10 @@ onMounted(load)
         <input :value="user?.email || '未绑定邮箱'" type="email" readonly />
       </label>
       <label>
+        <span>手机号</span>
+        <input :value="user?.phone || '未绑定手机号'" type="text" readonly />
+      </label>
+      <label>
         <span>角色</span>
         <input :value="user?.role === 'admin' ? '管理员' : '用户'" type="text" readonly />
       </label>

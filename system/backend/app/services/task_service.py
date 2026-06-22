@@ -17,8 +17,13 @@ def get_channel(channel_id: int | None, user_id: int) -> dict | None:
     with connect() as conn:
         if channel_id:
             row = conn.execute(
-                "SELECT * FROM api_channels WHERE id = ? AND user_id = ?",
-                (channel_id, user_id),
+                """
+                SELECT DISTINCT a.*
+                FROM api_channels a
+                LEFT JOIN user_api_channel_grants g ON g.channel_id = a.id AND g.user_id = ?
+                WHERE a.id = ? AND (a.user_id = ? OR g.user_id IS NOT NULL)
+                """,
+                (user_id, channel_id, user_id),
             ).fetchone()
             return row_to_channel(row, include_secret=True) if row else None
     return get_active_channel(user_id)
@@ -59,6 +64,14 @@ def normalize_task_name(value: str, default_prefix: str) -> str:
     return f"{default_prefix} {created}"
 
 
+def resolve_image_template(template_key: str, user: dict, active_only: bool = True) -> dict | None:
+    clean_key = template_key.strip()
+    template = get_style_template(clean_key, user["id"], active_only=active_only) if clean_key else None
+    if clean_key and not template:
+        raise HTTPException(status_code=400, detail="请选择有效模板。")
+    return template
+
+
 async def create_image_task(
     *,
     user: dict,
@@ -79,9 +92,7 @@ async def create_image_task(
     if quality not in {"auto", "low", "medium", "high"}:
         raise HTTPException(status_code=400, detail="请选择有效图片质量。")
     template_key = template_key.strip()
-    template = get_style_template(template_key, user["id"], active_only=True) if template_key else None
-    if template_key and not template:
-        raise HTTPException(status_code=400, detail="请选择有效模板。")
+    template = resolve_image_template(template_key, user, active_only=True)
     channel = ensure_channel(channel_id, user)
     selected_model = resolve_channel_model(channel, model, "image")
     ratio = normalize_ratio(aspect_ratio)
@@ -187,6 +198,7 @@ async def create_batch_task(
     mode: str,
     target_language: str,
     custom_prompt: str,
+    template_key: str,
     quality: str,
     channel_id: int | None,
     model: str,
@@ -198,12 +210,17 @@ async def create_batch_task(
         raise HTTPException(status_code=400, detail="请选择有效处理方式。")
     if quality not in {"auto", "low", "medium", "high"}:
         raise HTTPException(status_code=400, detail="请选择有效图片质量。")
+    template_key = template_key.strip()
+    template = resolve_image_template(template_key, user, active_only=True)
     channel = ensure_channel(channel_id, user)
     selected_model = resolve_channel_model(channel, model, "image")
     ratio = normalize_ratio(aspect_ratio)
     res = normalize_resolution(resolution)
     size = output_size(ratio, res)
-    prompt = batch_prompt(mode, custom_prompt, target_language, ratio, size)
+    default_template_name = "批量图片翻译" if mode == "translate" else "批量图片优化"
+    task_template_key = template_key or "none"
+    task_template_name = template["name"] if template else default_template_name
+    prompt = batch_prompt(mode, custom_prompt, target_language, ratio, size, template["prompt"] if template else "")
     saved = []
     for upload in images:
         path = await save_upload(upload, UPLOAD_DIR)
@@ -213,7 +230,6 @@ async def create_batch_task(
 
     task_id = uuid4().hex
     created_at = now_iso()
-    template_name = "批量图片翻译" if mode == "translate" else "批量图片优化"
     display_name = normalize_task_name(task_name, "批量改图")
     with connect() as conn:
         conn.execute(
@@ -229,8 +245,8 @@ async def create_batch_task(
                 user["id"],
                 1 if admin_visible else 0,
                 display_name,
-                mode,
-                template_name,
+                task_template_key,
+                task_template_name,
                 prompt,
                 channel["id"],
                 len(saved),
@@ -268,8 +284,8 @@ async def create_batch_task(
                     filename,
                     str(path),
                     dump_path_list([path]),
-                    mode,
-                    template_name,
+                    task_template_key,
+                    task_template_name,
                     prompt,
                     quality,
                     ratio,

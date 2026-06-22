@@ -23,7 +23,14 @@ def build_generation_prompt(
     return "\n\n".join(parts)
 
 
-def batch_prompt(mode: str, custom_prompt: str, target_language: str, aspect_ratio: str, output_size: str) -> str:
+def batch_prompt(
+    mode: str,
+    custom_prompt: str,
+    target_language: str,
+    aspect_ratio: str,
+    output_size: str,
+    template_prompt: str = "",
+) -> str:
     if mode == "translate":
         base = (
             f"逐张处理输入图片。保留原图构图、商品主体、视觉风格和版式，只把图片中的可见文字翻译为{target_language or '中文'}。"
@@ -31,7 +38,8 @@ def batch_prompt(mode: str, custom_prompt: str, target_language: str, aspect_rat
         )
     else:
         base = ""
-    return build_generation_prompt(base, custom_prompt, aspect_ratio, output_size)
+    parts = [template_prompt.strip(), base, custom_prompt.strip()]
+    return build_generation_prompt("\n\n".join(part for part in parts if part), "", aspect_ratio, output_size)
 
 
 def prompt_for_retry(task_row) -> tuple[str, str]:

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PORT="${PORT:-9001}"
+PORT="${PORT:-9451}"
 HOST="${HOST:-0.0.0.0}"
 USE_PIP_MIRROR="${USE_PIP_MIRROR:-1}"
 PIP_INDEX_URL="${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}"

@@ -2,7 +2,7 @@
 import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Download, Eye, RefreshCw, RotateCcw, Square, X } from 'lucide-vue-next'
-import { api, assetUrl, taskImagesDownloadUrl } from '../api/client'
+import { api, authenticatedAssetUrl, comparisonDownloadUrl, taskImagesDownloadUrl } from '../api/client'
 import {
   hasRuntime,
   runItemMeta,
@@ -20,6 +20,7 @@ const isLoading = ref(false)
 const nowTick = ref(Date.now())
 const previewImage = ref(null)
 const selectedImageIds = ref([])
+const selectedPreviewInputIndexes = ref([])
 let timer = null
 let clockTimer = null
 
@@ -137,7 +138,7 @@ function imageRunMeta(generation, imageIndex) {
 }
 
 function generatedPreviewSource(image) {
-  return assetUrl(image.thumbnail_url || image.preview_url)
+  return authenticatedAssetUrl(image.thumbnail_url || image.preview_url)
 }
 
 async function loadTask(silent = false) {
@@ -195,21 +196,33 @@ async function updateVisibility(value) {
 }
 
 function openPreview(generation, image) {
+  const inputs = inputPreviews(generation).map((url, index) => ({
+    index,
+    previewUrl: authenticatedAssetUrl(inputThumbnailUrl(generation, index)),
+    originalUrl: url,
+  }))
   previewImage.value = {
+    imageId: image.id,
     title: generation.product_original_name,
-    previewUrl: generatedPreviewSource(image),
-    downloadUrl: assetUrl(image.download_url),
+    previewUrl: authenticatedAssetUrl(image.preview_url),
+    downloadUrl: authenticatedAssetUrl(image.download_url),
     filename: image.filename,
+    degraded: Boolean(image.is_degraded),
+    inputs,
   }
+  selectedPreviewInputIndexes.value = inputs.length ? [0] : []
 }
 
 function openInputPreview(generation, url, index) {
   previewImage.value = {
+    imageId: '',
     title: generation.product_original_name,
-    previewUrl: assetUrl(url),
+    previewUrl: authenticatedAssetUrl(url),
     downloadUrl: '',
     filename: `输入图片 ${index + 1}`,
+    inputs: [],
   }
+  selectedPreviewInputIndexes.value = []
 }
 
 function inputPreviews(generation) {
@@ -219,12 +232,30 @@ function inputPreviews(generation) {
   return urls
 }
 
+function inputThumbnailUrl(generation, index) {
+  return generation.input_thumbnail_urls?.[index] || inputPreviews(generation)[index]
+}
+
 function taskRuntime(item) {
   return runtimeSummary(item)
 }
 
 function closePreview() {
   previewImage.value = null
+  selectedPreviewInputIndexes.value = []
+}
+
+function togglePreviewInput(index) {
+  if (selectedPreviewInputIndexes.value.includes(index)) {
+    selectedPreviewInputIndexes.value = selectedPreviewInputIndexes.value.filter((item) => item !== index)
+  } else {
+    selectedPreviewInputIndexes.value = [...selectedPreviewInputIndexes.value, index].sort((a, b) => a - b)
+  }
+}
+
+function previewComparisonUrl() {
+  if (!previewImage.value?.imageId) return ''
+  return comparisonDownloadUrl(previewImage.value.imageId, selectedPreviewInputIndexes.value)
 }
 
 function toggleImage(id) {
@@ -384,7 +415,7 @@ onBeforeUnmount(() => {
                 class="compare-frame"
                 @click="openInputPreview(item, url, index)"
               >
-                <img :src="assetUrl(url)" :alt="`${item.product_original_name}-${index + 1}`" />
+                <img :src="authenticatedAssetUrl(inputThumbnailUrl(item, index))" :alt="`${item.product_original_name}-${index + 1}`" />
                 <span>
                   <Eye :size="14" aria-hidden="true" />
                   预览
@@ -447,10 +478,33 @@ onBeforeUnmount(() => {
         <div class="image-preview-frame">
           <img :src="previewImage.previewUrl" :alt="previewImage.filename" />
         </div>
-        <a v-if="previewImage.downloadUrl" class="download-button" :href="previewImage.downloadUrl" download>
-          <Download :size="16" aria-hidden="true" />
-          <span>下载图片</span>
-        </a>
+        <p v-if="previewImage.degraded" class="image-retention-note">高清图已清理，当前使用缩略图。</p>
+        <div v-if="previewImage.inputs?.length" class="comparison-input-panel">
+          <div class="compare-title">输入图选择</div>
+          <div class="comparison-input-list">
+            <button
+              v-for="item in previewImage.inputs"
+              :key="item.index"
+              type="button"
+              class="comparison-input-option"
+              :class="{ selected: selectedPreviewInputIndexes.includes(item.index) }"
+              @click="togglePreviewInput(item.index)"
+            >
+              <img :src="item.previewUrl" :alt="`输入图片 ${item.index + 1}`" />
+              <span>{{ selectedPreviewInputIndexes.includes(item.index) ? '已选择' : '选择' }}</span>
+            </button>
+          </div>
+        </div>
+        <div v-if="previewImage.downloadUrl" class="preview-download-actions">
+          <a class="download-button" :href="previewImage.downloadUrl" download>
+            <Download :size="16" aria-hidden="true" />
+            <span>下载原图</span>
+          </a>
+          <a class="download-button" :href="previewComparisonUrl()" download>
+            <Download :size="16" aria-hidden="true" />
+            <span>下载对比图</span>
+          </a>
+        </div>
       </section>
     </div>
   </div>

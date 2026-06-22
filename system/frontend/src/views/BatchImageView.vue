@@ -10,9 +10,11 @@ const LEGACY_CHANNEL_KEY = 'selected_api_channel'
 const LEGACY_MODEL_PREFIX = 'selected_image_model_'
 
 const images = ref([])
+const templates = ref([])
 const apiChannels = ref([])
 const selectedChannelId = ref('')
 const selectedModel = ref('')
+const selectedTemplate = ref('')
 const taskName = ref('')
 const mode = ref('optimize')
 const targetLanguage = ref('英文')
@@ -79,6 +81,7 @@ function persistSelection() {
 async function loadConfig() {
   try {
     const [config, channels] = await Promise.all([api.getConfig(), api.listApiKeys()])
+    templates.value = config.templates || []
     apiChannels.value = channels.items || []
     qualityOptions.value = config.quality_options || []
     aspectRatioOptions.value = config.aspect_ratio_options || []
@@ -103,6 +106,7 @@ async function submit() {
   form.append('mode', mode.value)
   form.append('target_language', targetLanguage.value)
   form.append('custom_prompt', customPrompt.value.trim())
+  form.append('template_key', selectedTemplate.value)
   form.append('quality', quality.value)
   form.append('aspect_ratio', aspectRatio.value)
   form.append('resolution', resolution.value)
@@ -183,6 +187,16 @@ onMounted(loadConfig)
               <select v-model="selectedModel" :disabled="!imageModelOptions.length">
                 <option v-if="!imageModelOptions.length" value="">暂无图片模型</option>
                 <option v-for="item in imageModelOptions" :key="item" :value="item">{{ item }}</option>
+              </select>
+            </label>
+
+            <label class="select-field wide-field">
+              <span>图片模板</span>
+              <select v-model="selectedTemplate">
+                <option value="">不使用模板</option>
+                <option v-for="item in templates" :key="item.key" :value="item.key">
+                  {{ item.name }}
+                </option>
               </select>
             </label>
 

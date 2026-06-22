@@ -10,7 +10,7 @@ const loadingInvite = ref(false)
 const inviteError = ref('')
 const form = reactive({
   invite_code: String(route.query.invite || ''),
-  email: '',
+  account: '',
   password: '',
   confirm_password: '',
 })
@@ -24,7 +24,7 @@ async function loadInvite() {
   inviteError.value = ''
   try {
     const data = await api.getInviteInfo(form.invite_code)
-    form.email = data.email || ''
+    form.account = data.account || data.email || data.phone || ''
   } catch (error) {
     inviteError.value = error.message
     showToast(error.message, 'error')
@@ -34,7 +34,7 @@ async function loadInvite() {
 }
 
 async function submit() {
-  if (!form.email) {
+  if (!form.account) {
     showToast('邀请链接无效或已使用。', 'error')
     return
   }
@@ -66,15 +66,14 @@ onMounted(loadInvite)
     <form class="auth-card" @submit.prevent="submit">
       <div class="section-heading">
         <h1>邀请码注册</h1>
-        <p>注册后将进入用户端后台</p>
       </div>
       <label>
         <span>邀请码</span>
         <input v-model="form.invite_code" type="text" autocomplete="off" required />
       </label>
       <label>
-        <span>邮箱</span>
-        <input v-model="form.email" type="email" autocomplete="email" readonly required />
+        <span>邮箱或手机号</span>
+        <input v-model="form.account" type="text" autocomplete="username" readonly required />
       </label>
       <label>
         <span>密码</span>
@@ -85,7 +84,7 @@ onMounted(loadInvite)
         <input v-model="form.confirm_password" type="password" autocomplete="new-password" required />
       </label>
       <p v-if="inviteError" class="form-error">{{ inviteError }}</p>
-      <button type="submit" class="primary-action" :disabled="loading || loadingInvite || !form.email || Boolean(inviteError)">
+      <button type="submit" class="primary-action" :disabled="loading || loadingInvite || !form.account || Boolean(inviteError)">
         <span>{{ loading || loadingInvite ? '处理中' : '注册' }}</span>
       </button>
       <RouterLink class="auth-link" to="/login">返回登录</RouterLink>

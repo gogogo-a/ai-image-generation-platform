@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ImagePlus, X } from 'lucide-vue-next'
 
 const props = defineProps({
@@ -24,14 +24,61 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue'])
 const inputRef = ref(null)
 const isDragging = ref(false)
+const previews = ref([])
+let previewVersion = 0
 
-const previews = computed(() =>
-  props.modelValue.map((file) => ({
-    id: `${file.name}-${file.size}-${file.lastModified}`,
+function fileId(file) {
+  return `${file.name}-${file.size}-${file.lastModified}`
+}
+
+function revokePreviews(items = previews.value) {
+  items.forEach((item) => {
+    if (item.url) URL.revokeObjectURL(item.url)
+  })
+}
+
+function canvasPreview(file) {
+  return new Promise((resolve) => {
+    const sourceUrl = URL.createObjectURL(file)
+    const image = new Image()
+    image.onload = () => {
+      const maxSize = 420
+      const ratio = Math.min(1, maxSize / Math.max(image.naturalWidth || 1, image.naturalHeight || 1))
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, Math.round((image.naturalWidth || 1) * ratio))
+      canvas.height = Math.max(1, Math.round((image.naturalHeight || 1) * ratio))
+      const context = canvas.getContext('2d')
+      context.drawImage(image, 0, 0, canvas.width, canvas.height)
+      URL.revokeObjectURL(sourceUrl)
+      canvas.toBlob((blob) => {
+        resolve(URL.createObjectURL(blob || file))
+      }, 'image/webp', 0.72)
+    }
+    image.onerror = () => {
+      URL.revokeObjectURL(sourceUrl)
+      resolve(URL.createObjectURL(file))
+    }
+    image.src = sourceUrl
+  })
+}
+
+async function refreshPreviews() {
+  const version = ++previewVersion
+  const next = props.modelValue.map((file) => ({
+    id: fileId(file),
     name: file.name,
-    url: URL.createObjectURL(file),
-  })),
-)
+    url: '',
+  }))
+  const urls = await Promise.all(props.modelValue.map((file) => canvasPreview(file)))
+  if (version !== previewVersion) {
+    urls.forEach((url) => URL.revokeObjectURL(url))
+    return
+  }
+  const previous = previews.value
+  previews.value = next.map((item, index) => ({ ...item, url: urls[index] }))
+  await nextTick()
+  revokePreviews(previous)
+}
 
 function extensionFromType(type) {
   if (type === 'image/jpeg') return 'jpg'
@@ -89,11 +136,16 @@ function handlePaste(event) {
 
 onMounted(() => {
   window.addEventListener('paste', handlePaste)
+  refreshPreviews()
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('paste', handlePaste)
+  previewVersion += 1
+  revokePreviews()
 })
+
+watch(() => props.modelValue, refreshPreviews, { deep: true })
 </script>
 
 <template>

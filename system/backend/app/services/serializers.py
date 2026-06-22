@@ -1,16 +1,25 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from .image_options import image_options
 from ..database import generation_input_paths
+from ..storage import thumbnail_path_for
 
 
 def generated_image_response(row) -> dict:
+    output_path = Path(row["storage_path"])
+    original_available = output_path.exists()
+    thumbnail_available = thumbnail_path_for(output_path).exists()
     return {
         "id": row["id"],
         "filename": row["filename"],
         "preview_url": f"/api/images/{row['id']}",
         "thumbnail_url": f"/api/images/{row['id']}/thumbnail",
         "download_url": f"/api/images/{row['id']}/download",
+        "original_available": original_available,
+        "thumbnail_available": thumbnail_available,
+        "is_degraded": not original_available and thumbnail_available,
         "created_at": row["created_at"],
     }
 
@@ -41,6 +50,9 @@ def generation_response(row, images: list[dict], runtime_items: list[dict] | Non
         "product_preview_url": f"/api/generations/{row['id']}/original",
         "input_preview_urls": [
             f"/api/generations/{row['id']}/inputs/{index}" for index in range(len(input_paths))
+        ],
+        "input_thumbnail_urls": [
+            f"/api/generations/{row['id']}/inputs/{index}/thumbnail" for index in range(len(input_paths))
         ],
         "template_key": row["template_key"],
         "template_name": row["template_name"],

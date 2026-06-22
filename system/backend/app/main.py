@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -9,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .controllers import admin_controller, auth_controller, config_controller, image_controller, title_controller
 from .database import connect, init_db, now_iso
+from .services.image_retention import retention_loop
 from .storage import ensure_storage
 
 
@@ -36,6 +38,7 @@ app.include_router(title_controller.router)
 def startup() -> None:
     ensure_storage()
     init_db()
+    asyncio.create_task(retention_loop())
     interrupted_at = now_iso()
     with connect() as conn:
         conn.execute(

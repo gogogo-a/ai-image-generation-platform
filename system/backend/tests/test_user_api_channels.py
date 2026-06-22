@@ -102,6 +102,59 @@ def test_each_user_lists_only_own_api_channels():
         assert all(item["user_id"] == 3 for item in user_three_items)
 
 
+def test_api_channels_are_paginated():
+    with tempfile.TemporaryDirectory() as tmp:
+        modules = load_modules(tmp)
+        database = modules["database"]
+        config_controller = modules["config_controller"]
+        schemas = modules["schemas"]
+        owner = user(2)
+        insert_user(database, 2, "owner@example.com")
+
+        for index in range(5):
+            create_channel(config_controller, schemas, owner, f"channel-{index}", active=False)
+
+        page = config_controller.list_api_keys(page=2, page_size=2, user=owner)
+
+        assert page["total"] == 5
+        assert page["page"] == 2
+        assert page["page_size"] == 2
+        assert len(page["items"]) == 2
+
+
+def test_api_channels_can_be_searched_by_name_url_and_models():
+    with tempfile.TemporaryDirectory() as tmp:
+        modules = load_modules(tmp)
+        database = modules["database"]
+        config_controller = modules["config_controller"]
+        schemas = modules["schemas"]
+        owner = user(2)
+        insert_user(database, 2, "owner@example.com")
+
+        create_channel(config_controller, schemas, owner, "主力通道", active=False)
+        target = config_controller.create_api_key(
+            schemas.ApiChannelCreate(
+                name="海外备用",
+                base_url="https://search.example.com",
+                api_key="secret",
+                model="image-search-model",
+                text_model="copy-search-model",
+                max_batch_size=3,
+                is_active=False,
+            ),
+            owner,
+        )["item"]
+
+        by_name = config_controller.list_api_keys(keyword="备用", user=owner)
+        by_url = config_controller.list_api_keys(keyword="search.example", user=owner)
+        by_model = config_controller.list_api_keys(keyword="copy-search", user=owner)
+
+        assert [item["id"] for item in by_name["items"]] == [target["id"]]
+        assert [item["id"] for item in by_url["items"]] == [target["id"]]
+        assert [item["id"] for item in by_model["items"]] == [target["id"]]
+        assert by_name["total"] == 1
+
+
 def test_user_cannot_update_or_delete_other_users_channel():
     with tempfile.TemporaryDirectory() as tmp:
         modules = load_modules(tmp)

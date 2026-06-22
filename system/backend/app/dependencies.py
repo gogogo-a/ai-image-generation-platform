@@ -2,16 +2,18 @@ from __future__ import annotations
 
 from fastapi import Header, HTTPException, Request
 
-from .database import connect
+from .database import connect, user_nav_items
 
 
 def user_response(row) -> dict:
     return {
         "id": row["id"],
         "email": row["email"],
+        "phone": row["phone"] if "phone" in row.keys() else "",
         "role": row["role"],
         "is_active": bool(row["is_active"]),
         "can_view_all": bool(row["can_view_all"]),
+        "nav_items": user_nav_items(row["id"], row["role"]),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -20,7 +22,7 @@ def user_response(row) -> dict:
 def _token_from_request(request: Request, authorization: str | None) -> str:
     if authorization and authorization.lower().startswith("bearer "):
         return authorization.split(" ", 1)[1].strip()
-    return request.cookies.get("session_token") or ""
+    return request.cookies.get("session_token") or request.query_params.get("token", "").strip()
 
 
 def current_user(request: Request, authorization: str | None = Header(default=None)) -> dict:

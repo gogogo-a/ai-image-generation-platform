@@ -1,6 +1,6 @@
 <script setup>
 import { Download } from 'lucide-vue-next'
-import { assetUrl } from '../api/client'
+import { authenticatedAssetUrl } from '../api/client'
 
 defineProps({
   items: {
@@ -20,9 +20,9 @@ defineProps({
     <div v-if="items.length" class="result-grid">
       <article v-for="item in items" :key="item.id" class="result-card">
         <div class="image-frame">
-          <img :src="assetUrl(item.preview_url)" :alt="item.filename" />
+          <img :src="authenticatedAssetUrl(item.preview_url)" :alt="item.filename" />
         </div>
-        <a class="download-button" :href="assetUrl(item.download_url)" download>
+        <a class="download-button" :href="authenticatedAssetUrl(item.download_url)" download>
           <Download :size="16" aria-hidden="true" />
           <span>下载图片</span>
         </a>
@@ -34,4 +34,3 @@ defineProps({
     </div>
   </section>
 </template>
-

@@ -14,7 +14,7 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 @router.post("/login")
 def login(payload: LoginRequest):
-    data = login_user(payload.email, payload.password)
+    data = login_user(payload.account or payload.email, payload.password)
     response = JSONResponse(data)
     response.set_cookie("session_token", data["token"], httponly=True, samesite="lax")
     return response
